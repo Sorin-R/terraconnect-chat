@@ -1,0 +1,147 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { messageBodySchema, visitorSessionSchema, type SiteSettings } from "@tc/shared";
+import { z } from "zod";
+import { bearer } from "../lib/access.js";
+import { originAllowed } from "../lib/origin.js";
+import { forbidden, notFound, unauthorized } from "../lib/errors.js";
+import {
+  broadcastMessage,
+  createMessage,
+  getConversation,
+  listMessages,
+  openConversationForVisitor,
+} from "../services/chat.js";
+
+interface SiteRow {
+  id: string;
+  workspace_id: string;
+  name: string;
+  site_key: string;
+  allowed_domains: string[];
+  settings: SiteSettings;
+}
+
+const KEY_RE = /^tc_[A-Za-z0-9_-]{8,64}$/;
+
+/** Public endpoints the widget calls from visitors' browsers. Protected by the site's allowed domains. */
+export async function widgetRoutes(app: FastifyInstance) {
+  const { sql, tokens, config } = app.ctx;
+
+  async function loadSite(req: FastifyRequest, siteKey: string): Promise<SiteRow> {
+    if (!KEY_RE.test(siteKey)) throw notFound("Unknown site");
+    const [site] = await sql<SiteRow[]>`select * from sites where site_key = ${siteKey}`;
+    if (!site) throw notFound("Unknown site");
+    if (!originAllowed(req.headers.origin, site.allowed_domains, config.WIDGET_ALLOW_LOCALHOST)) {
+      throw forbidden("This website is not allowed to use this chat");
+    }
+    return site;
+  }
+
+  function cors(req: FastifyRequest, reply: FastifyReply) {
+    // Only reached after loadSite accepted the origin.
+    reply.header("Access-Control-Allow-Origin", req.headers.origin!);
+    reply.header("Vary", "Origin");
+  }
+
+  async function visitorFromToken(req: FastifyRequest, site: SiteRow): Promise<string> {
+    const token = bearer(req);
+    if (!token) throw unauthorized("Missing visitor token");
+    try {
+      const claims = await tokens.verifyVisitor(token);
+      if (claims.site !== site.id) throw new Error("site mismatch");
+      return claims.sub;
+    } catch {
+      throw unauthorized("Invalid visitor token");
+    }
+  }
+
+  app.options("/widget/:siteKey/*", async (req, reply) => {
+    const { siteKey } = req.params as { siteKey: string };
+    await loadSite(req, siteKey);
+    cors(req, reply);
+    reply.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    reply.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
+    reply.header("Access-Control-Max-Age", "600");
+    reply.code(204).send();
+  });
+
+  app.get<{ Params: { siteKey: string } }>("/widget/:siteKey/config", async (req, reply) => {
+    const site = await loadSite(req, req.params.siteKey);
+    cors(req, reply);
+    return { siteId: site.id, name: site.name, settings: site.settings };
+  });
+
+  /** Start or resume a visitor session. Returns a token the widget keeps in localStorage. */
+  app.post<{ Params: { siteKey: string } }>(
+    "/widget/:siteKey/session",
+    { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const site = await loadSite(req, req.params.siteKey);
+      cors(req, reply);
+      const body = visitorSessionSchema.parse(req.body ?? {});
+      let visitorId: string | undefined;
+      if (body.visitorToken) {
+        try {
+          const claims = await tokens.verifyVisitor(body.visitorToken);
+          if (claims.site === site.id) visitorId = claims.sub;
+        } catch {
+          /* expired or foreign token: start a new visitor */
+        }
+      }
+      const meta = sql.json({ pageUrl: body.pageUrl ?? null, userAgent: req.headers["user-agent"] ?? null });
+      if (visitorId) {
+        const updated = await sql`
+          update visitors set last_seen_at = now(),
+            name = coalesce(${body.name ?? null}, name), email = coalesce(${body.email ?? null}, email), meta = ${meta}
+          where id = ${visitorId} and site_id = ${site.id} returning id`;
+        if (!updated.length) visitorId = undefined;
+      }
+      if (!visitorId) {
+        const [v] = await sql<{ id: string }[]>`
+          insert into visitors (site_id, name, email, meta) values (${site.id}, ${body.name ?? null}, ${body.email ?? null}, ${meta})
+          returning id`;
+        visitorId = v!.id;
+      }
+      const conv = await sql<{ id: string }[]>`
+        select id from conversations where visitor_id = ${visitorId} and status <> 'closed' order by created_at desc limit 1`;
+      return {
+        visitorId,
+        visitorToken: await tokens.signVisitor(visitorId, site.id),
+        conversationId: conv[0]?.id ?? null,
+        messages: conv[0] ? await listMessages(sql, conv[0].id) : [],
+      };
+    },
+  );
+
+  const sendSchema = z.object({ body: messageBodySchema, clientId: z.string().max(64).optional() });
+
+  /** REST fallback for sending when the WebSocket is unavailable. */
+  app.post<{ Params: { siteKey: string } }>(
+    "/widget/:siteKey/messages",
+    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const site = await loadSite(req, req.params.siteKey);
+      cors(req, reply);
+      const visitorId = await visitorFromToken(req, site);
+      const body = sendSchema.parse(req.body);
+      return visitorSend(app, site.id, site.workspace_id, visitorId, body.body, body.clientId);
+    },
+  );
+}
+
+export async function visitorSend(
+  app: FastifyInstance,
+  siteId: string,
+  workspaceId: string,
+  visitorId: string,
+  body: string,
+  clientId?: string,
+) {
+  const { sql, io } = app.ctx;
+  const conversationId = await openConversationForVisitor(sql, siteId, visitorId);
+  const result = await createMessage(sql, { conversationId, senderType: "visitor", body, clientId });
+  await sql`update visitors set last_seen_at = now() where id = ${visitorId}`;
+  const conversation = (await getConversation(sql, conversationId))!;
+  if (result.created) broadcastMessage(io, workspaceId, conversation, result.message);
+  return { conversationId, message: result.message };
+}

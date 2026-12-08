@@ -1,0 +1,64 @@
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { NavLink, Navigate, Route, Routes } from "react-router-dom";
+import { api, getSession, onSessionChange, setSession } from "./api";
+import { LoginPage } from "./pages/Login";
+import { SitesPage } from "./pages/Sites";
+import { TeamPage } from "./pages/Team";
+import { InboxPage } from "./pages/Inbox";
+
+export interface Me {
+  user: { id: string; email: string; name: string };
+  workspaces: { id: string; name: string; role: "owner" | "admin" | "agent" }[];
+}
+
+export function App() {
+  const session = useSyncExternalStore(onSessionChange, getSession);
+  const [me, setMe] = useState<Me | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!session) return setMe(null);
+    api<Me>("/me").then(setMe, (e) => setError(e.message));
+  }, [session?.userId]);
+
+  if (!session) return <LoginPage />;
+  if (error) return <div className="center">Could not load your account: {error}</div>;
+  if (!me) return <div className="center">Loading…</div>;
+  const ws = me.workspaces[0];
+  if (!ws) return <div className="center">You are not a member of any workspace yet.</div>;
+  const canAdmin = ws.role !== "agent";
+
+  return (
+    <div className="layout">
+      <aside>
+        <div className="brand">Terraconnect Chat</div>
+        <div className="muted small">{ws.name}</div>
+        <nav>
+          <NavLink to="/inbox">Inbox</NavLink>
+          <NavLink to="/sites">Websites</NavLink>
+          <NavLink to="/team">Team</NavLink>
+        </nav>
+        <div className="spacer" />
+        <div className="small">{me.user.name}</div>
+        <button
+          className="link"
+          onClick={async () => {
+            const s = getSession();
+            if (s) await api("/auth/logout", { method: "POST", body: { refreshToken: s.refreshToken } }).catch(() => {});
+            setSession(null);
+          }}
+        >
+          Sign out
+        </button>
+      </aside>
+      <main>
+        <Routes>
+          <Route path="/inbox" element={<InboxPage workspaceId={ws.id} me={me} />} />
+          <Route path="/sites" element={<SitesPage workspaceId={ws.id} canAdmin={canAdmin} />} />
+          <Route path="/team" element={<TeamPage workspaceId={ws.id} canAdmin={canAdmin} />} />
+          <Route path="*" element={<Navigate to="/inbox" replace />} />
+        </Routes>
+      </main>
+    </div>
+  );
+}

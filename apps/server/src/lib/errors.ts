@@ -1,0 +1,15 @@
+export class HttpError extends Error {
+  constructor(
+    public statusCode: number,
+    message: string,
+    public code = "error",
+  ) {
+    super(message);
+  }
+}
+
+export const notFound = (what = "Not found") => new HttpError(404, what, "not_found");
+export const forbidden = (what = "Forbidden") => new HttpError(403, what, "forbidden");
+export const unauthorized = (what = "Unauthorized") => new HttpError(401, what, "unauthorized");
+export const badRequest = (what = "Bad request") => new HttpError(400, what, "bad_request");
+export const conflict = (what = "Conflict") => new HttpError(409, what, "conflict");

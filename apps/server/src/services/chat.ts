@@ -1,0 +1,149 @@
+import type { Server as IOServer } from "socket.io";
+import { EVENTS, type ConversationDTO, type ConversationStatus, type MessageDTO, type SenderType } from "@tc/shared";
+import type { Sql } from "../db/index.js";
+
+export const rooms = {
+  workspace: (id: string) => `ws:${id}`,
+  conversation: (id: string) => `conv:${id}`,
+  visitor: (id: string) => `visitor:${id}`,
+};
+
+export const NAMESPACES = { agent: "/agent", visitor: "/visitor" } as const;
+
+interface MessageRow {
+  id: string;
+  conversation_id: string;
+  sender_type: SenderType;
+  sender_user_id: string | null;
+  body: string;
+  client_id: string | null;
+  read_at: Date | null;
+  created_at: Date;
+}
+
+export function toMessageDTO(r: MessageRow): MessageDTO {
+  return {
+    id: r.id,
+    conversationId: r.conversation_id,
+    senderType: r.sender_type,
+    senderUserId: r.sender_user_id,
+    body: r.body,
+    clientId: r.client_id,
+    createdAt: r.created_at.toISOString(),
+    readAt: r.read_at ? r.read_at.toISOString() : null,
+  };
+}
+
+interface ConversationRow {
+  id: string;
+  site_id: string;
+  visitor_id: string;
+  status: ConversationStatus;
+  assignee_id: string | null;
+  created_at: Date;
+  last_message_at: Date | null;
+  last_message_preview?: string | null;
+  visitor_name?: string | null;
+  visitor_email?: string | null;
+  site_name?: string;
+}
+
+export function toConversationDTO(r: ConversationRow): ConversationDTO {
+  return {
+    id: r.id,
+    siteId: r.site_id,
+    visitorId: r.visitor_id,
+    status: r.status,
+    assigneeId: r.assignee_id,
+    createdAt: r.created_at.toISOString(),
+    lastMessageAt: r.last_message_at ? r.last_message_at.toISOString() : null,
+    lastMessagePreview: r.last_message_preview ?? null,
+    visitorName: r.visitor_name ?? null,
+    visitorEmail: r.visitor_email ?? null,
+    siteName: r.site_name,
+  };
+}
+
+export async function getConversation(sql: Sql, id: string): Promise<ConversationDTO | null> {
+  const rows = await sql<ConversationRow[]>`
+    select c.*, v.name as visitor_name, v.email as visitor_email, s.name as site_name,
+      (select body from messages m where m.conversation_id = c.id order by created_at desc limit 1) as last_message_preview
+    from conversations c
+    join visitors v on v.id = c.visitor_id
+    join sites s on s.id = c.site_id
+    where c.id = ${id}`;
+  return rows[0] ? toConversationDTO(rows[0]) : null;
+}
+
+/** Latest open conversation for a visitor, or a new one. With no AI configured yet, new chats wait for a human. */
+export async function openConversationForVisitor(sql: Sql, siteId: string, visitorId: string): Promise<string> {
+  const existing = await sql<{ id: string }[]>`
+    select id from conversations
+    where visitor_id = ${visitorId} and site_id = ${siteId} and status <> 'closed'
+    order by created_at desc limit 1`;
+  if (existing[0]) return existing[0].id;
+  const created = await sql<{ id: string }[]>`
+    insert into conversations (site_id, visitor_id, status) values (${siteId}, ${visitorId}, 'waiting_human') returning id`;
+  return created[0]!.id;
+}
+
+export async function createMessage(
+  sql: Sql,
+  input: { conversationId: string; senderType: SenderType; senderUserId?: string | null; body: string; clientId?: string | null },
+): Promise<{ message: MessageDTO; created: boolean }> {
+  const clientId = input.clientId ?? null;
+  return sql.begin(async (tx) => {
+    const inserted = await tx<MessageRow[]>`
+      insert into messages (conversation_id, sender_type, sender_user_id, body, client_id)
+      values (${input.conversationId}, ${input.senderType}, ${input.senderUserId ?? null}, ${input.body}, ${clientId})
+      on conflict do nothing
+      returning *`;
+    if (inserted[0]) {
+      await tx`update conversations set last_message_at = ${inserted[0].created_at} where id = ${input.conversationId}`;
+      return { message: toMessageDTO(inserted[0]), created: true };
+    }
+    // Same clientId sent twice (retry after a dropped connection): return the stored message.
+    const existing = await tx<MessageRow[]>`
+      select * from messages where conversation_id = ${input.conversationId} and client_id = ${clientId}`;
+    return { message: toMessageDTO(existing[0]!), created: false };
+  });
+}
+
+export async function listMessages(sql: Sql, conversationId: string, before?: string, limit = 50): Promise<MessageDTO[]> {
+  const rows = before
+    ? await sql<MessageRow[]>`
+        select * from messages where conversation_id = ${conversationId} and created_at < ${before}
+        order by created_at desc limit ${limit}`
+    : await sql<MessageRow[]>`
+        select * from messages where conversation_id = ${conversationId} order by created_at desc limit ${limit}`;
+  return rows.reverse().map(toMessageDTO);
+}
+
+/** Push a new message to the agents of the workspace and to the visitor's open widgets. */
+export function broadcastMessage(io: IOServer | undefined, workspaceId: string, conversation: ConversationDTO, message: MessageDTO): void {
+  if (!io) return;
+  io.of(NAMESPACES.agent).to(rooms.workspace(workspaceId)).emit(EVENTS.messageNew, { conversation, message });
+  io.of(NAMESPACES.visitor).to(rooms.visitor(conversation.visitorId)).emit(EVENTS.messageNew, { message });
+}
+
+export function broadcastConversation(io: IOServer | undefined, workspaceId: string, conversation: ConversationDTO): void {
+  if (!io) return;
+  io.of(NAMESPACES.agent).to(rooms.workspace(workspaceId)).emit(EVENTS.conversationUpdated, { conversation });
+}
+
+/** Mark messages from the other side as read; returns the ids marked. */
+export async function markRead(sql: Sql, conversationId: string, readerSide: "agent" | "visitor", upTo: string): Promise<string[]> {
+  const rows =
+    readerSide === "agent"
+      ? await sql<{ id: string }[]>`
+          update messages set read_at = now()
+          where conversation_id = ${conversationId} and read_at is null and sender_type = 'visitor'
+            and created_at <= (select created_at from messages where id = ${upTo})
+          returning id`
+      : await sql<{ id: string }[]>`
+          update messages set read_at = now()
+          where conversation_id = ${conversationId} and read_at is null and sender_type in ('agent', 'ai', 'system')
+            and created_at <= (select created_at from messages where id = ${upTo})
+          returning id`;
+  return rows.map((r) => r.id);
+}

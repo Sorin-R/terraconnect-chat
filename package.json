@@ -1,0 +1,13 @@
+{
+  "name": "terraconnect-chat",
+  "private": true,
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "dev:server": "pnpm --filter @tc/server dev",
+    "dev:admin": "pnpm --filter @tc/admin dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "migrate": "pnpm --filter @tc/server migrate"
+  }
+}

@@ -1,0 +1,21 @@
+{$CHAT_DOMAIN:localhost} {
+	encode gzip zstd
+
+	# Admin console (single-page app)
+	handle /app* {
+		root * /srv
+		try_files {path} /app/index.html
+		file_server
+	}
+	redir / /app/ 302
+
+	# Everything else is the chat API, the widget endpoints and Socket.IO
+	handle {
+		reverse_proxy server:4000
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+}
