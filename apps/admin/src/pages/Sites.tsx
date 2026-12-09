@@ -37,10 +37,10 @@ export function SitesPage({ workspaceId, canAdmin }: { workspaceId: string; canA
       {canAdmin && (
         <form className="card" onSubmit={create}>
           <h2>Add a website</h2>
-          <label>Name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="Terraconnect" required /></label>
+          <label>Name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="My company" required /></label>
           <label>
             Allowed domains
-            <input value={domains} onChange={(e) => setDomains(e.target.value)} placeholder="terraconnect.co.uk, *.client.com" />
+            <input value={domains} onChange={(e) => setDomains(e.target.value)} placeholder="example.com, *.example.com" />
           </label>
           <button>Add website</button>
         </form>

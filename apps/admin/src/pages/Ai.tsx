@@ -330,7 +330,7 @@ function KnowledgeTab({ siteId }: { siteId: string }) {
         )}
         <div className="small muted">Don't add anything you wouldn't tell a customer (passwords, internal costs). The assistant can quote it.</div>
         {(kind === "url" || kind === "sitemap") && (
-          <label>{kind === "sitemap" ? "Sitemap address" : "Page address"}<input type="url" required value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder={kind === "sitemap" ? "https://terraconnect.co.uk/sitemap.xml" : "https://terraconnect.co.uk/services"} /></label>
+          <label>{kind === "sitemap" ? "Sitemap address" : "Page address"}<input type="url" required value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder={kind === "sitemap" ? "https://example.com/sitemap.xml" : "https://example.com/services"} /></label>
         )}
         {kind === "text" && (
           <>

@@ -1,8 +1,25 @@
 # Terraconnect Chat
 
-Multi-site AI and human support chat by Terra Connect LTD, replacing Chatwoot on terraconnect.co.uk and installable on any website with one script tag.
+Free, self-hosted live chat for your website, with an AI assistant that answers from your own knowledge and hands chats to your team. Made by Terra Connect LTD.
 
-Plan: [Terraconnect Chat: plan to replace Chatwoot](https://claude.ai/artifact/HYHjdz28rvF6r43HfEuy4o)
+- **One line of code** on any website (WordPress, Shopify, Wix, custom).
+- **Your choice of AI**: OpenAI, Claude, DeepSeek, Qwen, GLM, Kimi, OpenRouter, Perplexity or any OpenAI-compatible API. Name the assistant and teach it from your sitemap, pages and Q&As.
+- **Human handover** to a web inbox and the **Terraconnect Support** phone app (iOS and Android) with push notifications.
+- **Your data stays on your server**, with nightly backups you can download.
+
+**Install it:** follow [INSTALL.md](INSTALL.md). On a fresh Ubuntu server it's three commands:
+
+```bash
+git clone https://github.com/Sorin-R/terraconnect-chat.git /opt/terraconnect-chat
+cd /opt/terraconnect-chat
+sudo ./install.sh
+```
+
+Update later with `sudo ./update.sh`.
+
+---
+
+The rest of this page is for developers.
 
 ## What is in this repo
 
@@ -12,9 +29,9 @@ Plan: [Terraconnect Chat: plan to replace Chatwoot](https://claude.ai/artifact/H
 | `apps/admin` | Admin console (React): inbox, websites, team. Served at `/app` |
 | `packages/widget` | The website chat widget, built to one `widget.js` the server serves |
 | `packages/shared` | Types, validation schemas and event names shared by every app |
-| `deploy/` | Caddy config and the Hostinger VPS guide |
-
-Coming next (see the plan): the React Native support app (`apps/mobile`) with push notifications.
+| `apps/mobile` | Terraconnect Support phone app (Expo, iOS and Android) |
+| `deploy/` | Caddy config and notes for the Terra Connect server |
+| `install.sh`, `update.sh` | Self-hosting installer and updater (see INSTALL.md) |
 
 ## Status: phase 1 (foundations)
 

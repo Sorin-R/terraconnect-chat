@@ -7,6 +7,7 @@ import { TeamPage } from "./pages/Team";
 import { InboxPage } from "./pages/Inbox";
 import { AiPage } from "./pages/Ai";
 import { BackupsPage } from "./pages/Backups";
+import { AccountPage } from "./pages/Account";
 
 export interface Me {
   user: { id: string; email: string; name: string };
@@ -43,7 +44,7 @@ export function App() {
           {ws.role === "owner" && <NavLink to="/backups">Backups</NavLink>}
         </nav>
         <div className="spacer" />
-        <div className="small">{me.user.name}</div>
+        <NavLink to="/account" className="small">{me.user.name}</NavLink>
         <button
           className="link"
           onClick={async () => {
@@ -62,6 +63,7 @@ export function App() {
           {canAdmin && <Route path="/ai" element={<AiPage workspaceId={ws.id} />} />}
           <Route path="/team" element={<TeamPage workspaceId={ws.id} canAdmin={canAdmin} />} />
           {ws.role === "owner" && <Route path="/backups" element={<BackupsPage />} />}
+          <Route path="/account" element={<AccountPage me={me} />} />
           <Route path="*" element={<Navigate to="/inbox" replace />} />
         </Routes>
       </main>

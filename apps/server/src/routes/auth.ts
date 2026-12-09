@@ -1,6 +1,6 @@
 import { timingSafeEqual, createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { loginSchema, registerSchema } from "@tc/shared";
+import { changePasswordSchema, loginSchema, registerSchema } from "@tc/shared";
 import { z } from "zod";
 import {
   ACCESS_TOKEN_TTL_SECONDS,
@@ -105,6 +105,18 @@ export async function authRoutes(app: FastifyInstance) {
       select w.id, w.name, m.role from memberships m join workspaces w on w.id = m.workspace_id
       where m.user_id = ${user.id} order by w.created_at`;
     return { user, workspaces };
+  });
+
+  /** Changes your own password and signs you out on every device. */
+  app.post("/me/password", { preHandler: agentAuth(tokens) }, async (req, reply) => {
+    const body = changePasswordSchema.parse(req.body);
+    const [row] = await sql<{ password_hash: string }[]>`select password_hash from users where id = ${req.userId!}`;
+    if (!row || !(await verifyPassword(body.currentPassword, row.password_hash))) throw forbidden("Your current password is wrong.");
+    await sql.begin(async (tx) => {
+      await tx`update users set password_hash = ${await hashPassword(body.newPassword)} where id = ${req.userId!}`;
+      await tx`delete from refresh_tokens where user_id = ${req.userId!}`;
+    });
+    return reply.code(204).send();
   });
 }
 

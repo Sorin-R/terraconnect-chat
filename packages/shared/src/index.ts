@@ -60,6 +60,11 @@ export const updateSiteSchema = z.object({
   settings: siteSettingsSchema.optional(),
 });
 
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(200),
+  newPassword: z.string().min(10).max(200),
+});
+
 export const createMemberSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
   name: z.string().trim().min(1).max(120),
