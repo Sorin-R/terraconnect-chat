@@ -1,0 +1,54 @@
+{
+  "expo": {
+    "name": "Terraconnect Support",
+    "slug": "terraconnect-support",
+    "scheme": "tcsupport",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "uk.co.terraconnect.support",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Unlock Terraconnect Support with Face ID.",
+        "UIBackgroundModes": [
+          "remote-notification"
+        ]
+      }
+    },
+    "android": {
+      "package": "uk.co.terraconnect.support",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      [
+        "expo-notifications",
+        {
+          "color": "#0b5fff"
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Unlock Terraconnect Support with Face ID."
+        }
+      ]
+    ],
+    "extra": {
+      "apiUrl": "https://chat.terraconnect.co.uk"
+    }
+  }
+}
