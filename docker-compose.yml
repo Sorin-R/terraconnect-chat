@@ -37,6 +37,8 @@ services:
       PUBLIC_URL: https://${CHAT_DOMAIN}
       ADMIN_ORIGINS: https://${CHAT_DOMAIN}
       ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+    volumes:
+      - backups:/app/backups
 
   web:
     build: { context: ., dockerfile: apps/admin/Dockerfile }
@@ -54,6 +56,7 @@ services:
       - caddy-config:/config
 
 volumes:
+  backups:
   db-data:
   redis-data:
   caddy-data:

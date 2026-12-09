@@ -11,6 +11,8 @@ import "./context.js";
 import { TokenService } from "./lib/auth.js";
 import { SecretBox } from "./lib/crypto.js";
 import { expoTransport, PushService, type PushTransport } from "./services/push.js";
+import { BackupService } from "./services/backup.js";
+import { backupRoutes } from "./routes/backups.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { HttpError } from "./lib/errors.js";
 import { attachRealtime } from "./realtime/index.js";
@@ -33,6 +35,7 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
     tokens: new TokenService(config.JWT_SECRET),
     box: new SecretBox(config.ENCRYPTION_KEY),
     push: new PushService(sql, opts.pushTransport ?? expoTransport(config.EXPO_ACCESS_TOKEN), app.log),
+    backups: new BackupService(config.BACKUP_DIR, config.DATABASE_URL, config.BACKUP_KEEP_DAYS),
   });
 
   await app.register(helmet, { contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: "cross-origin" } });
@@ -83,6 +86,7 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
     await scope.register(conversationRoutes);
     await scope.register(aiRoutes);
     await scope.register(deviceRoutes);
+    await scope.register(backupRoutes);
   });
   await app.register(widgetRoutes);
 
@@ -90,8 +94,24 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
   // Re-alert phones when a chat waits for a person for more than 2 minutes.
   const realert = config.NODE_ENV === "test" ? null : setInterval(() => void app.ctx.push.realertStale().catch((e) => app.log.warn(e)), 30_000);
   realert?.unref();
+  // Nightly database backup after 02:00 London time (checked every 10 minutes).
+  const nightly =
+    config.NODE_ENV === "test"
+      ? null
+      : setInterval(async () => {
+          try {
+            if (await app.ctx.backups.nightlyDue()) {
+              const b = await app.ctx.backups.create("nightly");
+              app.log.info({ backup: b.name, size: b.size }, "nightly backup done");
+            }
+          } catch (err) {
+            app.log.error({ err }, "nightly backup failed");
+          }
+        }, 10 * 60_000);
+  nightly?.unref();
   app.addHook("onClose", async () => {
     if (realert) clearInterval(realert);
+    if (nightly) clearInterval(nightly);
     app.ctx.io?.close();
   });
   return app;

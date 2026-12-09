@@ -26,6 +26,10 @@ const envSchema = z.object({
   WIDGET_FILE: z.string().optional(),
   /** Optional Expo access token (only needed if "enhanced push security" is on in the Expo account). */
   EXPO_ACCESS_TOKEN: z.string().optional(),
+  /** Where database backups are written (a Docker volume in production). */
+  BACKUP_DIR: z.string().default("./backups"),
+  /** Days to keep automatic nightly backups. Manual backups are kept until deleted. */
+  BACKUP_KEEP_DAYS: z.coerce.number().int().min(1).max(365).default(14),
   /** Tests only: let the crawler fetch localhost pages. */
   CRAWL_ALLOW_PRIVATE: z
     .string()

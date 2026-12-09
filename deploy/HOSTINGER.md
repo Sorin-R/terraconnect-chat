@@ -45,3 +45,21 @@ docker compose exec -T db pg_dump -U tc_chat tc_chat | gzip > /root/backups/chat
 ```
 
 Run it nightly from cron and copy the files off the VPS. Keep 14 days.
+
+## Backups and restore
+
+The server makes a full database backup every night after 02:00 London time (kept 14 days, plus any made with
+"Back up now"). They live in the `backups` Docker volume and can be downloaded from the console under **Backups**
+(owner only). Keep a downloaded copy off the VPS.
+
+Restore (replaces ALL current data; take a fresh backup first):
+
+```bash
+cd /opt/terraconnect-chat
+docker compose -p terraconnect-chat cp ./tc-chat-manual-YYYYMMDD-HHMMSS.dump db:/tmp/restore.dump
+docker compose -p terraconnect-chat stop server
+docker compose -p terraconnect-chat exec db pg_restore -U tc_chat -d tc_chat --clean --if-exists --no-owner /tmp/restore.dump
+docker compose -p terraconnect-chat start server
+```
+
+The `.env` file (especially `ENCRYPTION_KEY`) must be the same one the backup was made with, or saved AI provider keys can't be decrypted.

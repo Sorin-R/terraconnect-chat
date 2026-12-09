@@ -6,6 +6,7 @@ import { SitesPage } from "./pages/Sites";
 import { TeamPage } from "./pages/Team";
 import { InboxPage } from "./pages/Inbox";
 import { AiPage } from "./pages/Ai";
+import { BackupsPage } from "./pages/Backups";
 
 export interface Me {
   user: { id: string; email: string; name: string };
@@ -39,6 +40,7 @@ export function App() {
           <NavLink to="/sites">Websites</NavLink>
           {canAdmin && <NavLink to="/ai">AI assistant</NavLink>}
           <NavLink to="/team">Team</NavLink>
+          {ws.role === "owner" && <NavLink to="/backups">Backups</NavLink>}
         </nav>
         <div className="spacer" />
         <div className="small">{me.user.name}</div>
@@ -59,6 +61,7 @@ export function App() {
           <Route path="/sites" element={<SitesPage workspaceId={ws.id} canAdmin={canAdmin} />} />
           {canAdmin && <Route path="/ai" element={<AiPage workspaceId={ws.id} />} />}
           <Route path="/team" element={<TeamPage workspaceId={ws.id} canAdmin={canAdmin} />} />
+          {ws.role === "owner" && <Route path="/backups" element={<BackupsPage />} />}
           <Route path="*" element={<Navigate to="/inbox" replace />} />
         </Routes>
       </main>

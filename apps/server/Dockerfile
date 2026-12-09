@@ -16,10 +16,14 @@ RUN pnpm --filter @tc/shared build && pnpm --filter @tc/widget build && pnpm --f
  && mkdir -p /out/public && cp packages/widget/dist/widget.js /out/public/widget.js
 
 FROM node:22-alpine
+# pg_dump for the nightly and on-demand database backups (must match the Postgres 16 server).
+RUN apk add --no-cache postgresql16-client
 ENV NODE_ENV=production
 ENV WIDGET_FILE=/app/public/widget.js
+ENV BACKUP_DIR=/app/backups
 WORKDIR /app
 COPY --from=build /out /app
+RUN mkdir -p /app/backups && chown node:node /app/backups
 USER node
 EXPOSE 4000
 CMD ["node", "dist/index.js"]
