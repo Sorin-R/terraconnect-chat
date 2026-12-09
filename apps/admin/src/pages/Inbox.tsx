@@ -42,6 +42,7 @@ export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) 
       auth: async (cb) => cb({ token: (await freshAccessToken()) ?? "" }),
     });
     socketRef.current = socket;
+    if (typeof Notification !== "undefined" && Notification.permission === "default") Notification.requestPermission().catch(() => {});
     socket.on("connect", () => setOnline(true));
     socket.on("disconnect", () => setOnline(false));
     socket.on(EVENTS.messageNew, ({ conversation, message }: { conversation: ConversationDTO; message: MessageDTO }) => {
@@ -50,6 +51,10 @@ export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) 
         setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]));
         if (message.senderType === "visitor") socket.emit(EVENTS.messageRead, { conversationId: conversation.id, messageId: message.id });
       }
+    });
+    socket.on(EVENTS.handoff, ({ conversation }: { conversation: ConversationDTO }) => {
+      upsertConversation(conversation);
+      if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.hidden) new Notification("A visitor needs a person", { body: conversation.handoffSummary ?? conversation.siteName ?? "" });
     });
     socket.on(EVENTS.conversationUpdated, ({ conversation }: { conversation: ConversationDTO }) => upsertConversation(conversation));
     socket.on(EVENTS.typing, (d: { conversationId: string; isTyping: boolean }) => {
@@ -124,6 +129,10 @@ export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) 
                 <div className="small muted">{current.siteName} · {current.status.replace("_", " ")}</div>
               </div>
               <div className="row">
+                {current.status === "ai" && <button className="secondary" onClick={() => setStatus("human")}>Take over</button>}
+                {(current.status === "human" || current.status === "waiting_human") && (
+                  <button className="secondary" onClick={() => setStatus("ai")}>Hand back to AI</button>
+                )}
                 {current.status !== "closed" ? (
                   <button className="secondary" onClick={() => setStatus("closed")}>Close</button>
                 ) : (
@@ -131,9 +140,11 @@ export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) 
                 )}
               </div>
             </div>
+            {current.handoffSummary && current.status !== "ai" && <div className="handoff-note">AI handoff: {current.handoffSummary}</div>}
             <div className="messages">
               {messages.map((m) => (
-                <div key={m.id} className={`bubble ${m.senderType === "visitor" ? "in" : "out"}`}>
+                <div key={m.id} className={`bubble ${m.senderType === "visitor" ? "in" : m.senderType === "system" ? "sys" : "out"}`}>
+                  {m.senderType === "ai" && <div className="small muted">AI assistant</div>}
                   <div>{m.body}</div>
                   <div className="meta">
                     {new Date(m.createdAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}

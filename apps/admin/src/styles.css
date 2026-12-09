@@ -42,3 +42,18 @@ button.link { background:none; color:var(--accent); padding:0; text-align:left; 
 .meta { font-size:11px; color:var(--muted); text-align:right; margin-top:2px; }
 .ticks.read { color:#34b7f1; }
 .composer { display:flex; gap:8px; padding:10px; background:#f0f2f5; } .composer input { flex:1; }
+section.wide { max-width: 1000px; }
+.tabs.flat { padding: 0; border: none; margin: 12px 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.tabs.flat button { background:#fff; color:var(--ink); border:1px solid var(--line); padding:6px 12px; font-size:13px; }
+.tabs.flat button.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+label.inline { flex-direction: row; align-items: center; gap: 8px; }
+label.check { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); font-size: 14px; font-weight: 600; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.editor { width: 100%; min-height: 460px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; padding: 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); }
+.small-editor { min-height: 140px; }
+.warn { background: #fff7e6; border: 1px solid #f5c26b; color: #7a4b00; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+.hit { border-top: 1px solid var(--line); padding-top: 8px; }
+.test-msgs { display: flex; flex-direction: column; gap: 6px; background: #efeae2; padding: 12px; border-radius: 8px; min-height: 200px; }
+.handoff-note { background: #fff7e6; border-bottom: 1px solid #f5c26b; padding: 8px 16px; font-size: 13px; }
+.bubble.sys { align-self:center; background:transparent; box-shadow:none; color:var(--muted); font-size:12px; }
+.card > button { align-self: flex-start; }

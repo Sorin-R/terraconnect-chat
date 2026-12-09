@@ -30,3 +30,4 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/tc_test
       - run: pnpm --filter @tc/admin build
+      - run: pnpm --filter @tc/widget build

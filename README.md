@@ -10,10 +10,11 @@ Plan: [Terraconnect Chat: plan to replace Chatwoot](https://claude.ai/artifact/H
 | --- | --- |
 | `apps/server` | Chat backend: Fastify REST API, Socket.IO real-time chat, PostgreSQL |
 | `apps/admin` | Admin console (React): inbox, websites, team. Served at `/app` |
+| `packages/widget` | The website chat widget, built to one `widget.js` the server serves |
 | `packages/shared` | Types, validation schemas and event names shared by every app |
 | `deploy/` | Caddy config and the Hostinger VPS guide |
 
-Coming next (see the plan): the embeddable widget (`packages/widget`), the LLM provider layer, the answering skill, the knowledge base, and the React Native support app (`apps/mobile`).
+Coming next (see the plan): the React Native support app (`apps/mobile`) with push notifications.
 
 ## Status: phase 1 (foundations)
 
@@ -22,6 +23,15 @@ Coming next (see the plan): the embeddable widget (`packages/widget`), the LLM p
 - Visitor sessions, conversations and messages; duplicate-safe sends (`clientId`).
 - Real-time: new messages both ways, typing indicators, read receipts.
 - With no AI provider configured, new chats go straight to the human queue.
+
+## Status: phase 2 (widget and AI)
+
+- Website widget: one script tag, Shadow DOM, streaming AI replies, read ticks, "Talk to a person", works on mobile.
+- LLM providers: OpenAI, Claude, DeepSeek, Qwen, GLM, Kimi, OpenRouter, Perplexity and any OpenAI-compatible API. Keys are encrypted with `ENCRYPTION_KEY`. No default provider: AI stays off per site until configured.
+- Fallback chain, monthly token budget, usage log, lead capture.
+- Answering skill per website (Markdown, versioned) with handoff rules.
+- Knowledge base: whole site from a sitemap, single pages, text and Q&A pairs; hybrid keyword + embedding search.
+- Admin console: AI assistant page (providers, settings, skill, knowledge, test chat, leads and usage); inbox shows AI handoff summaries, take over and hand back.
 
 ## Run it locally
 

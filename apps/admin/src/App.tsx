@@ -5,6 +5,7 @@ import { LoginPage } from "./pages/Login";
 import { SitesPage } from "./pages/Sites";
 import { TeamPage } from "./pages/Team";
 import { InboxPage } from "./pages/Inbox";
+import { AiPage } from "./pages/Ai";
 
 export interface Me {
   user: { id: string; email: string; name: string };
@@ -36,6 +37,7 @@ export function App() {
         <nav>
           <NavLink to="/inbox">Inbox</NavLink>
           <NavLink to="/sites">Websites</NavLink>
+          {canAdmin && <NavLink to="/ai">AI assistant</NavLink>}
           <NavLink to="/team">Team</NavLink>
         </nav>
         <div className="spacer" />
@@ -55,6 +57,7 @@ export function App() {
         <Routes>
           <Route path="/inbox" element={<InboxPage workspaceId={ws.id} me={me} />} />
           <Route path="/sites" element={<SitesPage workspaceId={ws.id} canAdmin={canAdmin} />} />
+          {canAdmin && <Route path="/ai" element={<AiPage workspaceId={ws.id} />} />}
           <Route path="/team" element={<TeamPage workspaceId={ws.id} canAdmin={canAdmin} />} />
           <Route path="*" element={<Navigate to="/inbox" replace />} />
         </Routes>

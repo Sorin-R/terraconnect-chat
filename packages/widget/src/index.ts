@@ -1,0 +1,299 @@
+import { io, type Socket } from "socket.io-client";
+import { css } from "./styles";
+import { formatMessage } from "./format";
+
+interface Msg {
+  id: string;
+  senderType: "visitor" | "agent" | "ai" | "system";
+  body: string;
+  createdAt: string;
+  readAt: string | null;
+}
+interface Config {
+  name: string;
+  settings: { primaryColor?: string; greeting?: string; position?: "left" | "right"; title?: string };
+}
+
+const EV = { send: "message:send", new: "message:new", read: "message:read", typing: "typing", delta: "ai:delta", done: "ai:done", human: "human:request" };
+const ICON_CHAT = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3C6.5 3 2 6.9 2 11.6c0 2.6 1.4 4.9 3.6 6.5L5 22l4.2-2.3c.9.2 1.8.3 2.8.3 5.5 0 10-3.9 10-8.6S17.5 3 12 3z"/></svg>`;
+const ICON_SEND = `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3 20.5l18-8.5L3 3.5v6.6l12 1.9-12 1.9z"/></svg>`;
+
+function currentScript(): HTMLScriptElement | null {
+  return (document.currentScript as HTMLScriptElement | null) ?? document.querySelector<HTMLScriptElement>("script[data-site][src*='widget.js']");
+}
+
+class TerraconnectChat {
+  private root!: ShadowRoot;
+  private els!: { panel: HTMLElement; msgs: HTMLElement; input: HTMLTextAreaElement; send: HTMLButtonElement; badge: HTMLElement; typing: HTMLElement; human: HTMLButtonElement };
+  private socket: Socket | null = null;
+  private token: string | null;
+  private messages: Msg[] = [];
+  private streaming = new Map<string, HTMLElement>();
+  private unread = 0;
+  private open = false;
+  private storageKey: string;
+
+  constructor(private base: string, private siteKey: string, private config: Config) {
+    this.storageKey = `tc_chat_${siteKey}`;
+    this.token = localStorage.getItem(this.storageKey);
+  }
+
+  mount() {
+    const host = document.createElement("div");
+    host.id = "terraconnect-chat";
+    document.body.appendChild(host);
+    this.root = host.attachShadow({ mode: "open" });
+    const s = this.config.settings;
+    const color = /^#[0-9a-f]{6}$/i.test(s.primaryColor ?? "") ? s.primaryColor! : "#0b5fff";
+    const style = document.createElement("style");
+    style.textContent = css(color, s.position === "left");
+    this.root.appendChild(style);
+
+    const wrap = document.createElement("div");
+    wrap.innerHTML = `
+      <button class="launcher" aria-label="Open chat">${ICON_CHAT}<span class="badge"></span></button>
+      <div class="panel" role="dialog" aria-label="Chat">
+        <div class="head"><div><div class="title"></div><div class="sub">We usually reply in a few minutes</div></div><span style="flex:1"></span>
+          <button class="close" aria-label="Close chat">×</button></div>
+        <div class="msgs" aria-live="polite"></div>
+        <div class="typing" hidden></div>
+        <button class="human">Talk to a person</button>
+        <div class="foot"><textarea rows="1" placeholder="Type your message…" aria-label="Message" maxlength="4000"></textarea>
+          <button class="send" aria-label="Send" disabled>${ICON_SEND}</button></div>
+        <div class="note">Replies may be written by an AI assistant. Chats are stored to help you.</div>
+      </div>`;
+    this.root.appendChild(wrap);
+    const q = <T extends Element>(sel: string) => wrap.querySelector(sel) as T;
+    q<HTMLElement>(".title").textContent = s.title || "Chat with us";
+    this.els = {
+      panel: q(".panel"),
+      msgs: q(".msgs"),
+      input: q("textarea"),
+      send: q(".send"),
+      badge: q(".badge"),
+      typing: q(".typing"),
+      human: q(".human"),
+    };
+    q<HTMLButtonElement>(".launcher").addEventListener("click", () => this.toggle());
+    q<HTMLButtonElement>(".close").addEventListener("click", () => this.toggle(false));
+    this.els.send.addEventListener("click", () => this.submit());
+    this.els.human.addEventListener("click", () => this.requestHuman());
+    let typingTimer: number | undefined;
+    this.els.input.addEventListener("input", () => {
+      this.els.send.disabled = !this.els.input.value.trim();
+      this.els.input.style.height = "auto";
+      this.els.input.style.height = `${Math.min(this.els.input.scrollHeight, 120)}px`;
+      this.socket?.emit(EV.typing, { isTyping: true });
+      clearTimeout(typingTimer);
+      typingTimer = window.setTimeout(() => this.socket?.emit(EV.typing, { isTyping: false }), 2500);
+    });
+    this.els.input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        this.submit();
+      }
+    });
+    // Resume a previous conversation quietly so the unread badge works before the panel opens.
+    if (this.token) this.start().catch(() => {});
+  }
+
+  private async api<T>(path: string, body?: unknown): Promise<T> {
+    const res = await fetch(`${this.base}/widget/${this.siteKey}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json", ...(this.token ? { authorization: `Bearer ${this.token}` } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`chat request failed (${res.status})`);
+    return res.json();
+  }
+
+  private started: Promise<void> | null = null;
+  private start(): Promise<void> {
+    this.started ??= (async () => {
+      const session = await this.api<{ visitorToken: string; messages: Msg[] }>("/session", { visitorToken: this.token ?? undefined, pageUrl: location.href });
+      this.token = session.visitorToken;
+      localStorage.setItem(this.storageKey, this.token);
+      this.messages = session.messages;
+      this.render();
+      this.connect();
+    })();
+    this.started.catch(() => (this.started = null));
+    return this.started;
+  }
+
+  private connect() {
+    this.socket = io(`${this.base}/visitor`, { transports: ["websocket", "polling"], auth: { siteKey: this.siteKey, token: this.token } });
+    this.socket.on(EV.new, ({ message }: { message: Msg }) => {
+      if (this.messages.some((m) => m.id === message.id)) return;
+      this.messages.push(message);
+      this.render();
+      if (message.senderType !== "visitor") {
+        if (this.open) this.markRead();
+        else this.bump();
+      }
+    });
+    this.socket.on(EV.typing, (d: { isTyping: boolean; from: string }) => {
+      this.els.typing.hidden = !d.isTyping;
+      this.els.typing.textContent = d.from === "ai" ? "Assistant is writing…" : "Typing…";
+    });
+    this.socket.on(EV.delta, (d: { streamId: string; delta: string }) => {
+      let el = this.streaming.get(d.streamId);
+      if (!el) {
+        el = this.bubble("them", "");
+        el.dataset.raw = "";
+        this.els.msgs.appendChild(el);
+        this.streaming.set(d.streamId, el);
+      }
+      el.dataset.raw = (el.dataset.raw ?? "") + d.delta;
+      el.innerHTML = formatMessage(el.dataset.raw);
+      this.scroll();
+    });
+    this.socket.on(EV.done, (d: { streamId: string }) => {
+      this.streaming.get(d.streamId)?.remove();
+      this.streaming.delete(d.streamId);
+      this.render();
+    });
+    this.socket.on(EV.read, (d: { messageIds: string[] }) => {
+      const now = new Date().toISOString();
+      this.messages.forEach((m) => d.messageIds.includes(m.id) && (m.readAt = now));
+      this.render();
+    });
+    this.socket.on("connect_error", () => {
+      /* socket.io retries on its own */
+    });
+  }
+
+  private toggle(force?: boolean) {
+    this.open = force ?? !this.open;
+    this.els.panel.classList.toggle("open", this.open);
+    if (this.open) {
+      this.unread = 0;
+      this.els.badge.style.display = "none";
+      this.start().then(() => this.markRead()).catch(() => this.renderError());
+      setTimeout(() => this.els.input.focus(), 50);
+    }
+  }
+
+  private bump() {
+    this.unread++;
+    this.els.badge.textContent = String(this.unread);
+    this.els.badge.style.display = "flex";
+  }
+
+  private markRead() {
+    const last = [...this.messages].reverse().find((m) => m.senderType !== "visitor" && !m.readAt);
+    if (last) this.socket?.emit(EV.read, { messageId: last.id });
+  }
+
+  private async submit() {
+    const body = this.els.input.value.trim();
+    if (!body) return;
+    this.els.input.value = "";
+    this.els.send.disabled = true;
+    this.els.input.style.height = "auto";
+    await this.start();
+    const clientId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const temp: Msg = { id: `tmp-${clientId}`, senderType: "visitor", body, createdAt: new Date().toISOString(), readAt: null };
+    this.messages.push(temp);
+    this.render();
+    const replace = (m: Msg) => {
+      this.messages = this.messages.filter((x) => x.id !== temp.id && x.id !== m.id);
+      this.messages.push(m);
+      this.render();
+    };
+    try {
+      if (this.socket?.connected) {
+        const ack = await this.socket.timeout(10_000).emitWithAck(EV.send, { body, clientId });
+        if (!ack.ok) throw new Error(ack.error);
+        replace(ack.data.message);
+      } else {
+        const res = await this.api<{ message: Msg }>("/messages", { body, clientId });
+        replace(res.message);
+      }
+    } catch {
+      this.messages = this.messages.filter((x) => x.id !== temp.id);
+      this.render();
+      this.system("Your message didn't send. Please try again.");
+      this.els.input.value = body;
+      this.els.send.disabled = false;
+    }
+  }
+
+  private async requestHuman() {
+    await this.start();
+    if (!this.messages.length) {
+      this.els.input.value = "I'd like to talk to a person, please.";
+      return this.submit();
+    }
+    await this.socket?.emitWithAck(EV.human, {}).catch(() => {});
+    this.els.human.hidden = true;
+  }
+
+  private bubble(cls: string, html: string) {
+    const el = document.createElement("div");
+    el.className = `b ${cls}`;
+    el.innerHTML = html;
+    return el;
+  }
+
+  private system(text: string) {
+    this.els.msgs.appendChild(this.bubble("sys", formatMessage(text)));
+    this.scroll();
+  }
+
+  private renderError() {
+    this.system("Chat is unavailable right now. Please try again later.");
+  }
+
+  private render() {
+    const m = this.els.msgs;
+    m.innerHTML = "";
+    const greeting = this.config.settings.greeting || "Hi! How can we help you today?";
+    m.appendChild(this.bubble("them", formatMessage(greeting)));
+    let lastWho = "";
+    for (const msg of this.messages) {
+      if (msg.senderType === "system") {
+        m.appendChild(this.bubble("sys", formatMessage(msg.body)));
+        continue;
+      }
+      const who = msg.senderType === "agent" ? "Team" : msg.senderType === "ai" ? "Assistant" : "";
+      if (who && who !== lastWho) {
+        const label = document.createElement("div");
+        label.className = "who";
+        label.textContent = who;
+        m.appendChild(label);
+      }
+      lastWho = who;
+      const el = this.bubble(msg.senderType === "visitor" ? "me" : "them", formatMessage(msg.body));
+      const meta = document.createElement("div");
+      meta.className = "meta";
+      const time = new Date(msg.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      meta.textContent = msg.senderType === "visitor" ? `${time} ${msg.id.startsWith("tmp-") ? "·" : msg.readAt ? "✓✓" : "✓"}` : time;
+      el.appendChild(meta);
+      m.appendChild(el);
+    }
+    for (const el of this.streaming.values()) m.appendChild(el);
+    this.scroll();
+  }
+
+  private scroll() {
+    this.els.msgs.scrollTop = this.els.msgs.scrollHeight;
+  }
+}
+
+(async () => {
+  const w = window as unknown as { __terraconnectChat?: boolean };
+  if (w.__terraconnectChat) return;
+  w.__terraconnectChat = true;
+  const script = currentScript();
+  const siteKey = script?.dataset.site;
+  if (!script || !siteKey) return console.warn("[Terraconnect Chat] missing data-site on the script tag");
+  const base = new URL(script.src).origin;
+  const ready = () =>
+    fetch(`${base}/widget/${siteKey}/config`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`config ${r.status}`))))
+      .then((config: Config) => new TerraconnectChat(base, siteKey, config).mount())
+      .catch((err) => console.warn("[Terraconnect Chat] not loaded:", err.message));
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ready, { once: true });
+  else ready();
+})();
