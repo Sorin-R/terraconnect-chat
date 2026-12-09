@@ -7,6 +7,7 @@ import { HttpError } from "../lib/errors.js";
 import { getConversation, markRead, NAMESPACES, rooms } from "../services/chat.js";
 import { agentSend } from "../routes/conversations.js";
 import { visitorSend } from "../routes/widget.js";
+import { handoff } from "../ai/engine.js";
 
 type Ack = (res: { ok: true; data?: unknown } | { ok: false; error: string }) => void;
 
@@ -158,6 +159,17 @@ export function attachRealtime(app: FastifyInstance): IOServer {
       handler(socket, visitorSendSchema, allow, async (d) => {
         const res = await visitorSend(app, siteId, workspaceId, visitorId, d.body, d.clientId);
         return res;
+      }),
+    );
+
+    socket.on(
+      EVENTS.requestHuman,
+      handler(socket, z.object({}).passthrough(), allow, async () => {
+        const conversationId = await openConversationId();
+        if (!conversationId) return { status: "none" };
+        const conv = (await getConversation(sql, conversationId))!;
+        if (conv.status === "ai") await handoff(app, workspaceId, conv, "Visitor asked for a person", null, true);
+        return { status: "waiting_human" };
       }),
     );
 

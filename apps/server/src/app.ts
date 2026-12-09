@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
@@ -7,8 +8,10 @@ import type { Config } from "./config.js";
 import type { Sql } from "./db/index.js";
 import "./context.js";
 import { TokenService } from "./lib/auth.js";
+import { SecretBox } from "./lib/crypto.js";
 import { HttpError } from "./lib/errors.js";
 import { attachRealtime } from "./realtime/index.js";
+import { aiRoutes } from "./routes/ai.js";
 import { authRoutes } from "./routes/auth.js";
 import { conversationRoutes } from "./routes/conversations.js";
 import { siteRoutes } from "./routes/sites.js";
@@ -21,7 +24,7 @@ export async function buildApp(config: Config, sql: Sql): Promise<FastifyInstanc
     trustProxy: true,
     bodyLimit: 256 * 1024,
   });
-  app.decorate("ctx", { config, sql, tokens: new TokenService(config.JWT_SECRET) });
+  app.decorate("ctx", { config, sql, tokens: new TokenService(config.JWT_SECRET), box: new SecretBox(config.ENCRYPTION_KEY) });
 
   await app.register(helmet, { contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: "cross-origin" } });
   await app.register(rateLimit, { global: true, max: 300, timeWindow: "1 minute" });
@@ -46,6 +49,18 @@ export async function buildApp(config: Config, sql: Sql): Promise<FastifyInstanc
     return reply.code(500).send({ error: "server_error", message: "Something went wrong" });
   });
 
+  // The embeddable widget script. Cached for 5 minutes so updates reach websites quickly.
+  let widgetJs: Buffer | null = null;
+  app.get("/widget.js", async (_req, reply) => {
+    if (!config.WIDGET_FILE) return reply.code(404).send("// widget not built");
+    widgetJs ??= await readFile(config.WIDGET_FILE);
+    reply
+      .header("content-type", "application/javascript; charset=utf-8")
+      .header("cache-control", "public, max-age=300")
+      .header("access-control-allow-origin", "*")
+      .send(widgetJs);
+  });
+
   app.get("/health", async () => {
     await sql`select 1`;
     return { ok: true };
@@ -56,6 +71,7 @@ export async function buildApp(config: Config, sql: Sql): Promise<FastifyInstanc
     await scope.register(workspaceRoutes);
     await scope.register(siteRoutes);
     await scope.register(conversationRoutes);
+    await scope.register(aiRoutes);
   });
   await app.register(widgetRoutes);
 

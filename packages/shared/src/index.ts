@@ -78,6 +78,13 @@ export const EVENTS = {
   conversationJoin: "conversation:join",
   conversationLeave: "conversation:leave",
   error: "error",
+  /** AI reply streaming to the widget: { streamId, delta } then { streamId, messageId }. */
+  aiDelta: "ai:delta",
+  aiDone: "ai:done",
+  /** Visitor pressed "Talk to a person". */
+  requestHuman: "human:request",
+  /** Sent to agents when a chat is handed to humans: { conversation, reason, summary }. */
+  handoff: "handoff",
 } as const;
 
 export interface MessageDTO {
@@ -103,6 +110,7 @@ export interface ConversationDTO {
   visitorName?: string | null;
   visitorEmail?: string | null;
   siteName?: string;
+  handoffSummary?: string | null;
 }
 
 export interface SiteDTO {

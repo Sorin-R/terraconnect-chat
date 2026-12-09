@@ -4,6 +4,7 @@ import { z } from "zod";
 import { bearer } from "../lib/access.js";
 import { originAllowed } from "../lib/origin.js";
 import { forbidden, notFound, unauthorized } from "../lib/errors.js";
+import { scheduleAiTurn } from "../ai/engine.js";
 import {
   broadcastMessage,
   createMessage,
@@ -142,6 +143,9 @@ export async function visitorSend(
   const result = await createMessage(sql, { conversationId, senderType: "visitor", body, clientId });
   await sql`update visitors set last_seen_at = now() where id = ${visitorId}`;
   const conversation = (await getConversation(sql, conversationId))!;
-  if (result.created) broadcastMessage(io, workspaceId, conversation, result.message);
+  if (result.created) {
+    broadcastMessage(io, workspaceId, conversation, result.message);
+    if (conversation.status === "ai") scheduleAiTurn(app, conversationId);
+  }
   return { conversationId, message: result.message };
 }

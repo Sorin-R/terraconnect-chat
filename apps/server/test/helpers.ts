@@ -15,6 +15,8 @@ export async function setup(env: Record<string, string> = {}): Promise<{ app: Fa
     NODE_ENV: "test",
     DATABASE_URL: TEST_DB,
     JWT_SECRET: "test-secret-that-is-long-enough-1234567890",
+    ENCRYPTION_KEY: "test-encryption-key-that-is-long-enough-123",
+    CRAWL_ALLOW_PRIVATE: "true",
     ADMIN_ORIGINS: "http://admin.test",
     PUBLIC_URL: "https://chat.example.test",
     ...env,

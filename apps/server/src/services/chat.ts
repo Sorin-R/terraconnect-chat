@@ -46,6 +46,7 @@ interface ConversationRow {
   visitor_name?: string | null;
   visitor_email?: string | null;
   site_name?: string;
+  handoff_summary?: string | null;
 }
 
 export function toConversationDTO(r: ConversationRow): ConversationDTO {
@@ -61,6 +62,7 @@ export function toConversationDTO(r: ConversationRow): ConversationDTO {
     visitorName: r.visitor_name ?? null,
     visitorEmail: r.visitor_email ?? null,
     siteName: r.site_name,
+    handoffSummary: r.handoff_summary ?? null,
   };
 }
 
@@ -75,15 +77,18 @@ export async function getConversation(sql: Sql, id: string): Promise<Conversatio
   return rows[0] ? toConversationDTO(rows[0]) : null;
 }
 
-/** Latest open conversation for a visitor, or a new one. With no AI configured yet, new chats wait for a human. */
+/** Latest open conversation for a visitor, or a new one. New chats start with the AI when the site has it on, otherwise they wait for a human. */
 export async function openConversationForVisitor(sql: Sql, siteId: string, visitorId: string): Promise<string> {
   const existing = await sql<{ id: string }[]>`
     select id from conversations
     where visitor_id = ${visitorId} and site_id = ${siteId} and status <> 'closed'
     order by created_at desc limit 1`;
   if (existing[0]) return existing[0].id;
+  const [ai] = await sql<{ ready: boolean }[]>`
+    select (enabled and provider_id is not null and model is not null) as ready from site_ai where site_id = ${siteId}`;
+  const status = ai?.ready ? "ai" : "waiting_human";
   const created = await sql<{ id: string }[]>`
-    insert into conversations (site_id, visitor_id, status) values (${siteId}, ${visitorId}, 'waiting_human') returning id`;
+    insert into conversations (site_id, visitor_id, status) values (${siteId}, ${visitorId}, ${status}) returning id`;
   return created[0]!.id;
 }
 

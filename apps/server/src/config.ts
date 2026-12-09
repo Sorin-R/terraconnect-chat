@@ -7,6 +7,8 @@ const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
   REDIS_URL: z.string().optional(),
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
+  /** Master key for API keys stored in the database. Changing it makes saved keys unreadable. */
+  ENCRYPTION_KEY: z.string().min(32, "ENCRYPTION_KEY must be at least 32 characters"),
   /** Comma-separated origins allowed to call the agent/admin API (admin console, mobile dev). */
   ADMIN_ORIGINS: z.string().default("http://localhost:5173"),
   /** Allow anyone to register a new workspace. The first registration is always allowed. */
@@ -20,6 +22,13 @@ const envSchema = z.object({
     .default("false")
     .transform((v) => v === "true"),
   PUBLIC_URL: z.string().default("http://localhost:4000"),
+  /** Path to the built widget.js served at /widget.js. */
+  WIDGET_FILE: z.string().optional(),
+  /** Tests only: let the crawler fetch localhost pages. */
+  CRAWL_ALLOW_PRIVATE: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
 });
 
 export type Config = z.infer<typeof envSchema>;
