@@ -1,4 +1,4 @@
-{$CHAT_DOMAIN:localhost} {
+{$CADDY_ADDRESS:localhost} {
 	encode gzip zstd
 
 	# Admin console (single-page app)

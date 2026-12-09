@@ -17,6 +17,19 @@ The website stays on Hostinger shared hosting. The chat runs on a Hostinger VPS 
    ```
 5. Open `https://chat.terraconnect.co.uk`. Caddy gets the HTTPS certificate on its own. Register the first account: it becomes the owner of the Terra Connect LTD workspace.
 
+## On a VPS that already runs Traefik
+
+Sorin's VPS already has Traefik on ports 80 and 443 serving other sites. There, the chat opens no ports and Traefik routes `chat.terraconnect.co.uk` to it by labels:
+
+1. Read the existing Traefik settings from another app: `docker inspect <app container> --format '{{json .Config.Labels}}'` and `docker inspect <app container> --format '{{json .NetworkSettings.Networks}}'`.
+2. Put the network name, entrypoint and certresolver into `.env` (`TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINT`, `TRAEFIK_CERTRESOLVER`).
+3. Start with both files:
+   ```bash
+   docker compose -p terraconnect-chat -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
+   ```
+
+Nothing else on the server is touched: own folder, own containers, own database.
+
 ## Updating
 
 ```bash

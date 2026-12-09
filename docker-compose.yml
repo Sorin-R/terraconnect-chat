@@ -43,6 +43,7 @@ services:
     depends_on: [server]
     environment:
       CHAT_DOMAIN: ${CHAT_DOMAIN:?set CHAT_DOMAIN in .env}
+      CADDY_ADDRESS: ${CHAT_DOMAIN}
     ports:
       - "80:80"
       - "443:443"

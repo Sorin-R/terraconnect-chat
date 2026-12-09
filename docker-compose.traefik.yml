@@ -1,0 +1,22 @@
+# Use on a server where Traefik already owns ports 80 and 443 (Sorin's Hostinger VPS):
+#   docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
+# Traefik terminates HTTPS; this stack opens no public ports of its own.
+services:
+  web:
+    ports: !reset []
+    environment:
+      CADDY_ADDRESS: ":80"
+    networks: [default, traefik]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:?set TRAEFIK_NETWORK in .env}
+      traefik.http.routers.tc-chat.rule: Host(`${CHAT_DOMAIN}`)
+      traefik.http.routers.tc-chat.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.tc-chat.tls: "true"
+      traefik.http.routers.tc-chat.tls.certresolver: ${TRAEFIK_CERTRESOLVER:?set TRAEFIK_CERTRESOLVER in .env}
+      traefik.http.services.tc-chat.loadbalancer.server.port: "80"
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK}
