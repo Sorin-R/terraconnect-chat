@@ -1,6 +1,6 @@
 # Terraconnect Support (iOS + Android)
 
-The agents' app for chat.terraconnect.co.uk: inbox, WhatsApp-style chat, push notifications with quick reply, Face ID / fingerprint lock.
+The agents' app for any Terraconnect Chat server: inbox, WhatsApp-style chat, push notifications with quick reply, Face ID / fingerprint lock.
 It is a plain npm project (not part of the pnpm workspace). Expo SDK 58, Expo Router, routes in `src/app`.
 
 ```bash
@@ -17,4 +17,4 @@ npx expo start                   # dev server (needs a development build, see be
 4. Test build on phones: `npx eas-cli@latest build --profile development` (or `preview` for an installable APK / internal iOS build).
 5. Store builds: `npx eas-cli@latest build --profile production` then `npx eas-cli@latest submit -p ios` / `-p android`.
 
-Push notifications do not work in Expo Go; use a development or preview build. The API address lives in `app.json` under `extra.apiUrl`.
+Push notifications do not work in Expo Go; use a development or preview build. Agents type their chat server address on the sign-in screen (remembered on the phone). `app.json` `extra.apiUrl` can pre-fill it for a private build; leave it empty for the public app.

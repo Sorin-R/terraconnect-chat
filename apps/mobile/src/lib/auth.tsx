@@ -10,7 +10,7 @@ interface AuthState {
   me: Me | null;
   workspaceId: string | null;
   setWorkspaceId: (id: string) => void;
-  signIn: (email: string, password: string) => Promise<void>;
+  signIn: (server: string, email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   reloadMe: () => Promise<void>;
 }
@@ -59,8 +59,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setWs(id);
       SecureStore.setItemAsync(WS_KEY, id).catch(() => {});
     },
-    signIn: async (email, password) => {
-      await login(email, password);
+    signIn: async (server, email, password) => {
+      await login(server, email, password);
       await reloadMe();
     },
     signOut: async () => {

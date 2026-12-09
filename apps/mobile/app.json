@@ -48,7 +48,7 @@
       ]
     ],
     "extra": {
-      "apiUrl": "https://chat.terraconnect.co.uk",
+      "apiUrl": "",
       "router": {
         "asyncRoutes": {
           "web": true

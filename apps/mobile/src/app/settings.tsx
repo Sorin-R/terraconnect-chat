@@ -1,7 +1,7 @@
 import Constants from "expo-constants";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
-import { api } from "@/lib/api";
+import { api, getServer } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { colors } from "@/lib/format";
 import { isLockEnabled, setLockEnabled } from "@/lib/lock";
@@ -138,6 +138,7 @@ export default function Settings() {
       <View style={styles.card}>
         <Text style={styles.optionLabel}>{me?.user.name}</Text>
         <Text style={styles.hint}>{me?.user.email}</Text>
+        <Text style={styles.hint}>{getServer().replace(/^https:\/\//, "")}</Text>
         <Pressable
           style={styles.signOut}
           onPress={() =>

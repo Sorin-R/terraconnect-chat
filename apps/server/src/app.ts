@@ -76,7 +76,7 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
 
   app.get("/health", async () => {
     await sql`select 1`;
-    return { ok: true };
+    return { ok: true, service: "terraconnect-chat" };
   });
 
   await app.register(async (scope) => {

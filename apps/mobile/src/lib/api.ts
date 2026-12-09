@@ -1,7 +1,45 @@
 import Constants from "expo-constants";
 import * as SecureStore from "expo-secure-store";
 
-export const API_URL: string = (Constants.expoConfig?.extra?.apiUrl as string | undefined) ?? "https://chat.terraconnect.co.uk";
+/** Server address suggested on the sign-in screen (app.json extra.apiUrl). Each install can use its own. */
+export const DEFAULT_SERVER: string = (Constants.expoConfig?.extra?.apiUrl as string | undefined) ?? "";
+
+const SERVER_KEY = "tc_server";
+let serverUrl = "";
+
+/** The chat server this phone is signed in to, e.g. https://chat.example.com. */
+export const getServer = () => serverUrl;
+
+/** Turns what people type ("chat.example.com/app/") into https://chat.example.com. */
+export function normaliseServer(input: string): string {
+  let s = input.trim().replace(/\s+/g, "");
+  if (!s) return "";
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+  try {
+    const u = new URL(s);
+    return `${u.protocol}//${u.host}`.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/** Checks that the address answers like a Terraconnect Chat server. */
+export async function checkServer(url: string): Promise<void> {
+  let res: Response;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10_000);
+  try {
+    res = await fetch(`${url}/health`, { signal: ctrl.signal });
+  } catch {
+    throw new ApiError(0, `Can't reach ${url.replace(/^https?:\/\//, "")}. Check the address and your internet.`);
+  } finally {
+    clearTimeout(timer);
+  }
+  const data = res.headers.get("content-type")?.includes("json") ? ((await res.json().catch(() => null)) as { service?: string } | null) : null;
+  if (!res.ok || data?.service !== "terraconnect-chat") {
+    throw new ApiError(res.status, "That address isn't a Terraconnect Chat server. Use the address of your chat console, without /app.");
+  }
+}
 
 export interface Session {
   userId: string;
@@ -16,8 +54,14 @@ const listeners = new Set<(s: Session | null) => void>();
 export const getSession = () => session;
 
 export async function loadSession(): Promise<Session | null> {
+  serverUrl = (await SecureStore.getItemAsync(SERVER_KEY).catch(() => null)) ?? "";
   const raw = await SecureStore.getItemAsync(KEY).catch(() => null);
   session = raw ? (JSON.parse(raw) as Session) : null;
+  // Sessions from app versions before the server field: use the default server if there is one, else sign in again.
+  if (session && !serverUrl) {
+    if (DEFAULT_SERVER) serverUrl = DEFAULT_SERVER;
+    else session = null;
+  }
   return session;
 }
 
@@ -45,7 +89,7 @@ function refresh(): Promise<boolean> {
   if (!session) return Promise.resolve(false);
   refreshing ??= (async () => {
     try {
-      const res = await fetch(`${API_URL}/auth/refresh`, {
+      const res = await fetch(`${serverUrl}/auth/refresh`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ refreshToken: session!.refreshToken }),
@@ -85,7 +129,7 @@ export async function freshAccessToken(): Promise<string | null> {
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown } = {}, retry = true): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`${API_URL}${path}`, {
+    res = await fetch(`${serverUrl}${path}`, {
       method: init.method ?? "GET",
       headers: {
         ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
@@ -102,9 +146,19 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   return data as T;
 }
 
-export async function login(email: string, password: string): Promise<void> {
+export async function login(server: string, email: string, password: string): Promise<void> {
+  const url = normaliseServer(server);
+  if (!url) throw new ApiError(0, "Enter your chat server address, for example chat.yourcompany.com.");
+  await checkServer(url);
+  serverUrl = url;
   const d = await api<Session>("/auth/login", { method: "POST", body: { email, password } }, false);
+  await SecureStore.setItemAsync(SERVER_KEY, url);
   await setSession({ userId: d.userId, accessToken: d.accessToken, refreshToken: d.refreshToken });
+}
+
+/** The address last used on this phone, to pre-fill the sign-in screen. */
+export async function savedServer(): Promise<string> {
+  return (await SecureStore.getItemAsync(SERVER_KEY).catch(() => null)) ?? DEFAULT_SERVER;
 }
 
 export async function logout(): Promise<void> {

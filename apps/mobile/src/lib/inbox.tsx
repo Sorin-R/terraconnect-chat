@@ -2,7 +2,7 @@ import * as Notifications from "expo-notifications";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import { io, type Socket } from "socket.io-client";
-import { api, API_URL, freshAccessToken } from "./api";
+import { api, freshAccessToken, getServer } from "./api";
 import { useAuth } from "./auth";
 import { EVENTS, type ConversationDTO, type MessageDTO } from "./types";
 
@@ -66,7 +66,7 @@ export function InboxProvider({ children }: { children: ReactNode }) {
     setMap({});
     setLoading(true);
     reload();
-    const socket = io(`${API_URL}/agent`, {
+    const socket = io(`${getServer()}/agent`, {
       transports: ["websocket"],
       auth: async (cb) => cb({ token: (await freshAccessToken()) ?? "" }),
     });
