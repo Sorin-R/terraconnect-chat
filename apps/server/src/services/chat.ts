@@ -88,7 +88,8 @@ export async function openConversationForVisitor(sql: Sql, siteId: string, visit
     select (enabled and provider_id is not null and model is not null) as ready from site_ai where site_id = ${siteId}`;
   const status = ai?.ready ? "ai" : "waiting_human";
   const created = await sql<{ id: string }[]>`
-    insert into conversations (site_id, visitor_id, status) values (${siteId}, ${visitorId}, ${status}) returning id`;
+    insert into conversations (site_id, visitor_id, status, handoff_at)
+    values (${siteId}, ${visitorId}, ${status}, ${status === "waiting_human" ? new Date() : null}) returning id`;
   return created[0]!.id;
 }
 

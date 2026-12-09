@@ -300,7 +300,8 @@ async function completeWith(
 
 export async function handoff(app: FastifyInstance, workspaceId: string, conv: ConversationDTO, reason: string, summary: string | null, tellVisitor: boolean) {
   const { sql, io } = app.ctx;
-  await sql`update conversations set status = 'waiting_human', handoff_summary = ${summary ?? reason} where id = ${conv.id} and status = 'ai'`;
+  const moved = await sql`update conversations set status = 'waiting_human', handoff_summary = ${summary ?? reason}, handoff_at = now(), realerted_at = null
+    where id = ${conv.id} and status = 'ai' returning id`;
   if (tellVisitor) {
     const { message } = await createMessage(sql, {
       conversationId: conv.id,
@@ -313,4 +314,13 @@ export async function handoff(app: FastifyInstance, workspaceId: string, conv: C
   const fresh = (await getConversation(sql, conv.id))!;
   broadcastConversation(io, workspaceId, fresh);
   io?.of(NAMESPACES.agent).to(rooms.workspace(workspaceId)).emit(EVENTS.handoff, { conversation: fresh, reason, summary });
+  if (moved.length) {
+    void app.ctx.push.notify({
+      type: "handoff",
+      conversationId: conv.id,
+      workspaceId,
+      title: `A visitor needs a person · ${fresh.siteName ?? "Website"}`,
+      body: summary ?? reason,
+    });
+  }
 }

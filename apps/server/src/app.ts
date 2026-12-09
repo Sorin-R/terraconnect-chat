@@ -10,6 +10,8 @@ import type { Sql } from "./db/index.js";
 import "./context.js";
 import { TokenService } from "./lib/auth.js";
 import { SecretBox } from "./lib/crypto.js";
+import { expoTransport, PushService, type PushTransport } from "./services/push.js";
+import { deviceRoutes } from "./routes/devices.js";
 import { HttpError } from "./lib/errors.js";
 import { attachRealtime } from "./realtime/index.js";
 import { aiRoutes } from "./routes/ai.js";
@@ -19,13 +21,19 @@ import { siteRoutes } from "./routes/sites.js";
 import { widgetRoutes } from "./routes/widget.js";
 import { workspaceRoutes } from "./routes/workspaces.js";
 
-export async function buildApp(config: Config, sql: Sql): Promise<FastifyInstance> {
+export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?: PushTransport } = {}): Promise<FastifyInstance> {
   const app = Fastify({
     logger: config.NODE_ENV === "test" ? false : { level: config.NODE_ENV === "production" ? "info" : "debug" },
     trustProxy: true,
     bodyLimit: 2 * 1024 * 1024,
   });
-  app.decorate("ctx", { config, sql, tokens: new TokenService(config.JWT_SECRET), box: new SecretBox(config.ENCRYPTION_KEY) });
+  app.decorate("ctx", {
+    config,
+    sql,
+    tokens: new TokenService(config.JWT_SECRET),
+    box: new SecretBox(config.ENCRYPTION_KEY),
+    push: new PushService(sql, opts.pushTransport ?? expoTransport(config.EXPO_ACCESS_TOKEN), app.log),
+  });
 
   await app.register(helmet, { contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: "cross-origin" } });
   await app.register(rateLimit, { global: true, max: 300, timeWindow: "1 minute" });
@@ -74,11 +82,16 @@ export async function buildApp(config: Config, sql: Sql): Promise<FastifyInstanc
     await scope.register(siteRoutes);
     await scope.register(conversationRoutes);
     await scope.register(aiRoutes);
+    await scope.register(deviceRoutes);
   });
   await app.register(widgetRoutes);
 
   app.ctx.io = attachRealtime(app);
+  // Re-alert phones when a chat waits for a person for more than 2 minutes.
+  const realert = config.NODE_ENV === "test" ? null : setInterval(() => void app.ctx.push.realertStale().catch((e) => app.log.warn(e)), 30_000);
+  realert?.unref();
   app.addHook("onClose", async () => {
+    if (realert) clearInterval(realert);
     app.ctx.io?.close();
   });
   return app;

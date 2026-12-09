@@ -3,8 +3,12 @@ import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { createDb, type Sql } from "../src/db/index.js";
 import { migrate } from "../src/db/migrate.js";
+import type { PushMessage } from "../src/services/push.js";
 
 export const TEST_DB = process.env.TEST_DATABASE_URL ?? "postgres://postgres@localhost:5433/tc_test";
+
+/** Push messages "sent" during tests, newest last. */
+export const sentPushes: PushMessage[] = [];
 
 export async function setup(env: Record<string, string> = {}): Promise<{ app: FastifyInstance; sql: Sql }> {
   const sql = createDb(TEST_DB);
@@ -21,7 +25,12 @@ export async function setup(env: Record<string, string> = {}): Promise<{ app: Fa
     PUBLIC_URL: "https://chat.example.test",
     ...env,
   });
-  const app = await buildApp(config, sql);
+  const app = await buildApp(config, sql, {
+    pushTransport: async (msgs) => {
+      sentPushes.push(...msgs);
+      return msgs.map((m) => (m.to.includes("Dead") ? { status: "error" as const, details: { error: "DeviceNotRegistered" } } : { status: "ok" as const }));
+    },
+  });
   return { app, sql };
 }
 

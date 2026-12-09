@@ -24,6 +24,8 @@ const envSchema = z.object({
   PUBLIC_URL: z.string().default("http://localhost:4000"),
   /** Path to the built widget.js served at /widget.js. */
   WIDGET_FILE: z.string().optional(),
+  /** Optional Expo access token (only needed if "enhanced push security" is on in the Expo account). */
+  EXPO_ACCESS_TOKEN: z.string().optional(),
   /** Tests only: let the crawler fetch localhost pages. */
   CRAWL_ALLOW_PRIVATE: z
     .string()

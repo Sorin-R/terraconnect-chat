@@ -146,6 +146,16 @@ export async function visitorSend(
   if (result.created) {
     broadcastMessage(io, workspaceId, conversation, result.message);
     if (conversation.status === "ai") scheduleAiTurn(app, conversationId);
+    const [{ n }] = await sql<{ n: number }[]>`select count(*)::int as n from messages where conversation_id = ${conversationId} and sender_type = 'visitor'`;
+    const who = conversation.visitorName ?? conversation.visitorEmail ?? "Visitor";
+    const site = conversation.siteName ?? "Website";
+    const ev =
+      n === 1
+        ? conversation.status === "ai"
+          ? { type: "new_chat" as const, title: `New chat on ${site}`, body: `${who}: ${body}` }
+          : { type: "handoff" as const, title: `New chat on ${site}, needs a person`, body: `${who}: ${body}` }
+        : { type: "message" as const, assigneeId: conversation.assigneeId, status: conversation.status, title: `${who} · ${site}`, body };
+    void app.ctx.push.notify({ ...ev, conversationId, workspaceId } as Parameters<typeof app.ctx.push.notify>[0]);
   }
   return { conversationId, message: result.message };
 }
