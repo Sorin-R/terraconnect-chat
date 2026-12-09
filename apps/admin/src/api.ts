@@ -74,3 +74,16 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   if (!res.ok) throw new ApiError(res.status, data?.message ?? `Request failed (${res.status})`);
   return data as T;
 }
+
+/** Multipart upload with the same auth and refresh handling as api(). */
+export async function apiUpload<T = unknown>(path: string, form: FormData, retry = true): Promise<T> {
+  const res = await fetch(`${API_URL}${path}`, {
+    method: "POST",
+    headers: session ? { authorization: `Bearer ${session.accessToken}` } : {},
+    body: form,
+  });
+  if (res.status === 401 && retry && session && (await refresh())) return apiUpload<T>(path, form, false);
+  const data = res.headers.get("content-type")?.includes("json") ? await res.json() : null;
+  if (!res.ok && !(data && "failed" in data)) throw new ApiError(res.status, data?.message ?? `Upload failed (${res.status})`);
+  return data as T;
+}

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { SiteDTO } from "@tc/shared";
-import { api } from "../api";
+import { api, apiUpload } from "../api";
 
 interface Preset {
   kind: string;
@@ -32,7 +32,8 @@ interface AiConfig {
 }
 interface Source {
   id: string;
-  kind: "text" | "qa" | "url";
+  kind: "text" | "qa" | "url" | "file";
+  fileName?: string | null;
   title: string;
   url: string | null;
   status: string;
@@ -262,7 +263,9 @@ function SkillTab({ siteId }: { siteId: string }) {
 
 function KnowledgeTab({ siteId }: { siteId: string }) {
   const [sources, setSources] = useState<Source[]>([]);
-  const [kind, setKind] = useState<"url" | "sitemap" | "text" | "qa">("sitemap");
+  const [kind, setKind] = useState<"file" | "url" | "sitemap" | "text" | "qa">("file");
+  const [files, setFiles] = useState<FileList | null>(null);
+  const [editing, setEditing] = useState<{ id: string; kind: string; title: string; content: string } | null>(null);
   const [f, setF] = useState({ url: "", title: "", content: "", question: "", answer: "" });
   const [msg, setMsg] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -277,6 +280,25 @@ function KnowledgeTab({ siteId }: { siteId: string }) {
   async function add(e: FormEvent) {
     e.preventDefault();
     setMsg(null);
+    if (kind === "file") {
+      if (!files?.length) return;
+      const form = new FormData();
+      for (const file of Array.from(files)) form.append("file", file, file.name);
+      try {
+        const r = await apiUpload<{ added: { fileName: string }[]; failed: { fileName: string; error: string }[] }>(`/sites/${siteId}/kb/files`, form);
+        setMsg(
+          [r.added.length ? `Uploaded ${r.added.length} file(s). Indexing runs in the background.` : "", ...r.failed.map((f) => `${f.fileName}: ${f.error}`)]
+            .filter(Boolean)
+            .join(" "),
+        );
+        setFiles(null);
+        (e.target as HTMLFormElement).reset();
+        load();
+      } catch (err) {
+        setMsg((err as Error).message);
+      }
+      return;
+    }
     const body =
       kind === "url" || kind === "sitemap" ? { kind, url: f.url } : kind === "text" ? { kind, title: f.title, content: f.content } : { kind, question: f.question, answer: f.answer };
     try {
@@ -294,12 +316,19 @@ function KnowledgeTab({ siteId }: { siteId: string }) {
       <form className="card" onSubmit={add}>
         <h2>Add knowledge</h2>
         <div className="tabs flat">
-          {(["sitemap", "url", "text", "qa"] as const).map((k) => (
+          {(["file", "text", "qa", "sitemap", "url"] as const).map((k) => (
             <button type="button" key={k} className={k === kind ? "active" : ""} onClick={() => setKind(k)}>
-              {{ sitemap: "Whole website (sitemap)", url: "One web page", text: "Text", qa: "Question & answer" }[k]}
+              {{ file: "Upload files", sitemap: "Whole website (sitemap)", url: "One web page", text: "Text", qa: "Question & answer" }[k]}
             </button>
           ))}
         </div>
+        {kind === "file" && (
+          <label>
+            PDF, Word (.docx), text, Markdown or CSV files, up to 15 MB each. Price lists, service sheets, SLAs, proposals, FAQs.
+            <input type="file" multiple accept=".pdf,.docx,.txt,.md,.csv" onChange={(e) => setFiles(e.target.files)} required />
+          </label>
+        )}
+        <div className="small muted">Don't add anything you wouldn't tell a customer (passwords, internal costs). The assistant can quote it.</div>
         {(kind === "url" || kind === "sitemap") && (
           <label>{kind === "sitemap" ? "Sitemap address" : "Page address"}<input type="url" required value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} placeholder={kind === "sitemap" ? "https://terraconnect.co.uk/sitemap.xml" : "https://terraconnect.co.uk/services"} /></label>
         )}
@@ -328,16 +357,44 @@ function KnowledgeTab({ siteId }: { siteId: string }) {
           <div key={i} className="hit"><strong>{h.title}</strong><div className="small">{h.content.slice(0, 300)}…</div></div>
         ))}
       </div>
+      {editing && (
+        <form
+          className="card"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await api(`/kb/sources/${editing.id}`, { method: "PATCH", body: { title: editing.title, content: editing.content } });
+            setEditing(null);
+            setMsg("Saved. Re-indexing in the background.");
+            load();
+          }}
+        >
+          <h2>Edit {editing.kind === "qa" ? "question & answer" : editing.kind === "file" ? "file text" : "text"}</h2>
+          <label>{editing.kind === "qa" ? "Question" : "Title"}<input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} required /></label>
+          <label>{editing.kind === "qa" ? "Answer" : "Text"}<textarea className="editor" value={editing.content} onChange={(e) => setEditing({ ...editing, content: e.target.value })} required /></label>
+          <div className="row"><button>Save</button><button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button></div>
+        </form>
+      )}
       <table className="card table">
         <thead><tr><th>Source</th><th>Type</th><th>Status</th><th></th></tr></thead>
         <tbody>
           {sources.map((s) => (
             <tr key={s.id}>
               <td>{s.title}{s.url && s.url !== s.title && <div className="small muted">{s.url}</div>}</td>
-              <td>{{ url: "Web page", text: "Text", qa: "Q&A" }[s.kind]}</td>
+              <td>{{ url: "Web page", text: "Text", qa: "Q&A", file: "File" }[s.kind]}</td>
               <td>{s.status === "ready" ? `Ready (${s.chunkCount})` : s.status}{s.error && <div className="small error">{s.error}</div>}</td>
               <td className="row">
-                <button className="secondary" onClick={async () => { await api(`/kb/sources/${s.id}/reindex`, { method: "POST" }); load(); }}>Refresh</button>
+                {s.kind !== "url" && (
+                  <button
+                    className="secondary"
+                    onClick={async () => {
+                      const d = await api<{ id: string; kind: string; title: string; content: string }>(`/kb/sources/${s.id}`);
+                      setEditing({ id: d.id, kind: d.kind, title: d.title, content: d.content });
+                    }}
+                  >
+                    Edit
+                  </button>
+                )}
+                {s.kind === "url" && <button className="secondary" onClick={async () => { await api(`/kb/sources/${s.id}/reindex`, { method: "POST" }); load(); }}>Refresh</button>}
                 <button className="danger" onClick={async () => { await api(`/kb/sources/${s.id}`, { method: "DELETE" }); load(); }}>Delete</button>
               </td>
             </tr>

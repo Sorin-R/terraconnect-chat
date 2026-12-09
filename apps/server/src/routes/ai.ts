@@ -10,6 +10,7 @@ import { PROVIDER_KINDS, PROVIDER_PRESETS, presetFor } from "../ai/providers.js"
 import { safeFetchText } from "../ai/safe-fetch.js";
 import { getSkill, saveSkill } from "../ai/skill.js";
 import { sitemapUrls } from "../ai/text.js";
+import { extractFileText, MAX_UPLOAD_BYTES } from "../ai/extract.js";
 
 const providerSchema = z.object({
   kind: z.enum(PROVIDER_KINDS),
@@ -177,7 +178,7 @@ export async function aiRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/sites/:id/kb/sources", async (req) => {
     await siteAccess(req.params.id, req.userId!, "agent");
     return sql`select id, kind, title, url, status, error, chunk_count as "chunkCount", last_indexed_at as "lastIndexedAt", created_at as "createdAt",
-        case when kind = 'qa' then content else null end as answer
+        case when kind = 'qa' then content else null end as answer, file_name as "fileName", updated_at as "updatedAt"
       from kb_sources where site_id = ${req.params.id} order by created_at desc`;
   });
 
@@ -221,6 +222,53 @@ export async function aiRoutes(app: FastifyInstance) {
     if (!s) throw notFound("Source not found");
     return s.site_id;
   }
+
+  /** Upload one or more files (multipart field "file"). Text is extracted now; indexing runs in the background. */
+  app.post<{ Params: { id: string } }>("/sites/:id/kb/files", async (req, reply) => {
+    await siteAccess(req.params.id, req.userId!, "admin");
+    const added: { id: string; fileName: string }[] = [];
+    const failed: { fileName: string; error: string }[] = [];
+    for await (const part of req.files({ limits: { fileSize: MAX_UPLOAD_BYTES, files: 20 } })) {
+      const fileName = part.filename.slice(0, 200) || "upload";
+      try {
+        const data = await part.toBuffer();
+        if (part.file.truncated) throw new Error("File is larger than 15 MB");
+        const text = await extractFileText(fileName, data);
+        const title = fileName.replace(/\.[a-z0-9]+$/i, "");
+        const [r] = await sql<{ id: string }[]>`
+          insert into kb_sources (site_id, kind, title, content, file_name) values (${req.params.id}, 'file', ${title}, ${text}, ${fileName}) returning id`;
+        added.push({ id: r!.id, fileName });
+      } catch (err) {
+        failed.push({ fileName, error: (err as Error).message.slice(0, 300) });
+      }
+    }
+    if (!added.length && !failed.length) throw badRequest("No file received");
+    void (async () => {
+      for (const a of added) await indexSource(kbDeps, a.id);
+    })();
+    reply.code(added.length ? 201 : 400);
+    return { added, failed };
+  });
+
+  app.get<{ Params: { id: string } }>("/kb/sources/:id", async (req) => {
+    await siteAccess(await sourceSite(req.params.id), req.userId!, "agent");
+    const [s] = await sql`select id, kind, title, url, content, file_name as "fileName", status, error, chunk_count as "chunkCount"
+      from kb_sources where id = ${req.params.id}`;
+    return s;
+  });
+
+  const editSchema = z.object({ title: z.string().trim().min(1).max(1000), content: z.string().trim().min(1).max(500_000) });
+
+  /** Edit a text, Q&A or uploaded-file entry (for Q&A, title is the question and content the answer). */
+  app.patch<{ Params: { id: string } }>("/kb/sources/:id", async (req) => {
+    await siteAccess(await sourceSite(req.params.id), req.userId!, "admin");
+    const b = editSchema.parse(req.body);
+    const [s] = await sql<{ kind: string }[]>`select kind from kb_sources where id = ${req.params.id}`;
+    if (s!.kind === "url") throw badRequest("Web pages update from the website. Use Refresh instead.");
+    await sql`update kb_sources set title = ${b.title}, content = ${b.content}, updated_at = now() where id = ${req.params.id}`;
+    void indexSource(kbDeps, req.params.id);
+    return { ok: true };
+  });
 
   app.delete<{ Params: { id: string } }>("/kb/sources/:id", async (req) => {
     await siteAccess(await sourceSite(req.params.id), req.userId!, "admin");

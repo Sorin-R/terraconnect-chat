@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
+import multipart from "@fastify/multipart";
 import { ZodError } from "zod";
 import type { Config } from "./config.js";
 import type { Sql } from "./db/index.js";
@@ -22,12 +23,13 @@ export async function buildApp(config: Config, sql: Sql): Promise<FastifyInstanc
   const app = Fastify({
     logger: config.NODE_ENV === "test" ? false : { level: config.NODE_ENV === "production" ? "info" : "debug" },
     trustProxy: true,
-    bodyLimit: 256 * 1024,
+    bodyLimit: 2 * 1024 * 1024,
   });
   app.decorate("ctx", { config, sql, tokens: new TokenService(config.JWT_SECRET), box: new SecretBox(config.ENCRYPTION_KEY) });
 
   await app.register(helmet, { contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: "cross-origin" } });
   await app.register(rateLimit, { global: true, max: 300, timeWindow: "1 minute" });
+  await app.register(multipart, { limits: { fileSize: 15 * 1024 * 1024, files: 20 } });
 
   const adminOrigins = config.ADMIN_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean);
   // CORS for the agent API only; widget routes set their own per-site CORS headers.

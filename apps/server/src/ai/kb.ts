@@ -47,7 +47,7 @@ async function embedder(deps: KbDeps, siteId: string) {
 /** Fetch (for web pages), chunk, embed and store one knowledge source. Never throws: errors are saved on the source. */
 export async function indexSource(deps: KbDeps, sourceId: string): Promise<void> {
   const { sql } = deps;
-  const [src] = await sql<{ id: string; site_id: string; kind: "text" | "qa" | "url"; title: string; url: string | null; content: string | null }[]>`
+  const [src] = await sql<{ id: string; site_id: string; kind: "text" | "qa" | "url" | "file"; title: string; url: string | null; content: string | null }[]>`
     update kb_sources set status = 'indexing', error = null where id = ${sourceId}
     returning id, site_id, kind, title, url, content`;
   if (!src) return;
@@ -58,7 +58,7 @@ export async function indexSource(deps: KbDeps, sourceId: string): Promise<void>
     if (src.kind === "qa") {
       chunks = [`Q: ${src.title}\nA: ${src.content ?? ""}`];
       priority = true;
-    } else if (src.kind === "text") {
+    } else if (src.kind === "text" || src.kind === "file") {
       chunks = chunkText(`${src.title}\n\n${src.content ?? ""}`);
     } else {
       const page = await safeFetchText(src.url!, deps.fetchOptions);
