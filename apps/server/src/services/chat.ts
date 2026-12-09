@@ -47,6 +47,7 @@ interface ConversationRow {
   visitor_email?: string | null;
   site_name?: string;
   handoff_summary?: string | null;
+  unread_count?: number;
 }
 
 export function toConversationDTO(r: ConversationRow): ConversationDTO {
@@ -63,13 +64,15 @@ export function toConversationDTO(r: ConversationRow): ConversationDTO {
     visitorEmail: r.visitor_email ?? null,
     siteName: r.site_name,
     handoffSummary: r.handoff_summary ?? null,
+    unreadCount: r.unread_count ?? 0,
   };
 }
 
 export async function getConversation(sql: Sql, id: string): Promise<ConversationDTO | null> {
   const rows = await sql<ConversationRow[]>`
     select c.*, v.name as visitor_name, v.email as visitor_email, s.name as site_name,
-      (select body from messages m where m.conversation_id = c.id order by created_at desc limit 1) as last_message_preview
+      (select body from messages m where m.conversation_id = c.id order by created_at desc limit 1) as last_message_preview,
+      (select count(*)::int from messages m where m.conversation_id = c.id and m.sender_type = 'visitor' and m.read_at is null) as unread_count
     from conversations c
     join visitors v on v.id = c.visitor_id
     join sites s on s.id = c.site_id

@@ -29,7 +29,8 @@ export async function conversationRoutes(app: FastifyInstance) {
     const q = listQuery.parse(req.query);
     const rows = await sql<Parameters<typeof toConversationDTO>[0][]>`
       select c.*, v.name as visitor_name, v.email as visitor_email, s.name as site_name,
-        (select body from messages m where m.conversation_id = c.id order by created_at desc limit 1) as last_message_preview
+        (select body from messages m where m.conversation_id = c.id order by created_at desc limit 1) as last_message_preview,
+        (select count(*)::int from messages m where m.conversation_id = c.id and m.sender_type = 'visitor' and m.read_at is null) as unread_count
       from conversations c
       join sites s on s.id = c.site_id
       join visitors v on v.id = c.visitor_id

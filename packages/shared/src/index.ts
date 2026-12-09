@@ -111,6 +111,7 @@ export interface ConversationDTO {
   visitorEmail?: string | null;
   siteName?: string;
   handoffSummary?: string | null;
+  unreadCount?: number;
 }
 
 export interface SiteDTO {
