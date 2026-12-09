@@ -48,7 +48,16 @@
       ]
     ],
     "extra": {
-      "apiUrl": "https://chat.terraconnect.co.uk"
-    }
+      "apiUrl": "https://chat.terraconnect.co.uk",
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "3da4b063-45a1-4ca6-a7fa-ef51948e9b5d"
+      }
+    },
+    "owner": "sorinexpo"
   }
 }
