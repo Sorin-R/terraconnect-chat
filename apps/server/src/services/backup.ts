@@ -90,9 +90,9 @@ export class BackupService {
     return createReadStream(join(this.dir, name));
   }
 
-  /** True when no nightly backup was made in the last 20 hours and it is past 02:00 London time. */
+  /** True when no nightly backup was made in the last 20 hours and it is past 02:00 local time (TIMEZONE, default Europe/London). */
   async nightlyDue(now = new Date()): Promise<boolean> {
-    const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", hour12: false }).format(now));
+    const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: process.env.TIMEZONE || "Europe/London", hour: "2-digit", hour12: false }).format(now));
     if (hour < 2) return false;
     const last = (await this.list()).find((b) => b.kind === "nightly");
     return !last || now.getTime() - Date.parse(last.createdAt) > 20 * 3_600_000;

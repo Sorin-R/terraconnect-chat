@@ -1,3 +1,4 @@
+import { timingSafeEqual, createHash } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { loginSchema, registerSchema } from "@tc/shared";
 import { z } from "zod";
@@ -31,10 +32,19 @@ export async function authRoutes(app: FastifyInstance) {
 
   const strict = { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } };
 
+  /** Lets the console show "Create the owner account" (and the setup-code box) on a fresh install. */
+  app.get("/setup-status", async () => {
+    const [{ count }] = await sql<{ count: number }[]>`select count(*)::int as count from users`;
+    return { needsOwner: count === 0, needsSetupCode: count === 0 && !!config.SETUP_CODE, signupOpen: count === 0 || config.ALLOW_SIGNUP };
+  });
+
   app.post("/auth/register", strict, async (req, reply) => {
     const body = registerSchema.parse(req.body);
     const [{ count }] = await sql<{ count: number }[]>`select count(*)::int as count from users`;
     if (count > 0 && !config.ALLOW_SIGNUP) throw forbidden("Sign-up is closed. Ask a workspace admin to add you.");
+    if (count === 0 && config.SETUP_CODE && !sameSecret(body.setupCode ?? "", config.SETUP_CODE)) {
+      throw forbidden("Wrong setup code. Use the code the installer showed (also in the .env file as SETUP_CODE).");
+    }
     const existing = await sql`select 1 from users where email = ${body.email}`;
     if (existing.length) throw conflict("An account with this email already exists");
     const passwordHash = await hashPassword(body.password);
@@ -96,4 +106,9 @@ export async function authRoutes(app: FastifyInstance) {
       where m.user_id = ${user.id} order by w.created_at`;
     return { user, workspaces };
   });
+}
+
+function sameSecret(a: string, b: string): boolean {
+  const h = (x: string) => createHash("sha256").update(x).digest();
+  return timingSafeEqual(h(a), h(b));
 }

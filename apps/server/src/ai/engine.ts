@@ -58,7 +58,7 @@ function formatKnowledge(hits: KbHit[]): string {
 }
 
 function londonNow(): string {
-  return new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date());
+  return new Intl.DateTimeFormat("en-GB", { timeZone: process.env.TIMEZONE || "Europe/London", weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date());
 }
 
 export function buildSystemPrompt(skill: string, hits: KbHit[], toolsSupported: boolean): string {
@@ -67,7 +67,7 @@ export function buildSystemPrompt(skill: string, hits: KbHit[], toolsSupported: 
     : `To transfer to a person, end your reply with the exact text ${HANDOFF_MARKER} on its own line.`;
   return `${BASE_RULES}
 
-Current UK date and time: ${londonNow()}.
+Current date and time (${process.env.TIMEZONE || "Europe/London"}): ${londonNow()}.
 
 ${handoff}
 

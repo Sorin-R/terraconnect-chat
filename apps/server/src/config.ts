@@ -26,6 +26,10 @@ const envSchema = z.object({
   WIDGET_FILE: z.string().optional(),
   /** Optional Expo access token (only needed if "enhanced push security" is on in the Expo account). */
   EXPO_ACCESS_TOKEN: z.string().optional(),
+  /** One-time code the installer prints; required to create the first (owner) account. Unset = no code needed. */
+  SETUP_CODE: z.preprocess((v) => (v === "" ? undefined : v), z.string().min(8).optional()),
+  /** Server's local time zone: used for the AI's date and the 02:00 nightly backup. */
+  TIMEZONE: z.string().default("Europe/London"),
   /** Where database backups are written (a Docker volume in production). */
   BACKUP_DIR: z.string().default("./backups"),
   /** Days to keep automatic nightly backups. Manual backups are kept until deleted. */

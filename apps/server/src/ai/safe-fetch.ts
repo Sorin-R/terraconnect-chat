@@ -38,7 +38,7 @@ export async function safeFetchText(url: string, opts: SafeFetchOptions = {}): P
     const res = await fetch(current, {
       redirect: "manual",
       signal: AbortSignal.timeout(opts.timeoutMs ?? 15_000),
-      headers: { "user-agent": "TerraconnectChatBot/1.0 (+https://chat.terraconnect.co.uk)", accept: "text/html,application/xml,text/plain;q=0.9,*/*;q=0.5" },
+      headers: { "user-agent": `TerraconnectChatBot/1.0 (+${process.env.PUBLIC_URL ?? "https://github.com/Sorin-R/terraconnect-chat"})`, accept: "text/html,application/xml,text/plain;q=0.9,*/*;q=0.5" },
     });
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
       current = new URL(res.headers.get("location")!, current);

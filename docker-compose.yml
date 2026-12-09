@@ -1,4 +1,4 @@
-# Production stack for the Hostinger VPS. See deploy/HOSTINGER.md.
+# Production stack. Install guide: INSTALL.md. Sorin's VPS (behind Traefik): deploy/HOSTINGER.md.
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -37,6 +37,9 @@ services:
       PUBLIC_URL: https://${CHAT_DOMAIN}
       ADMIN_ORIGINS: https://${CHAT_DOMAIN}
       ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+      SETUP_CODE: ${SETUP_CODE:-}
+      TIMEZONE: ${TIMEZONE:-Europe/London}
+      TZ: ${TIMEZONE:-Europe/London}
     volumes:
       - backups:/app/backups
 

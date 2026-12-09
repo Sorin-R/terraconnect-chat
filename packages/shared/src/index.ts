@@ -23,6 +23,8 @@ export const registerSchema = z.object({
   password: z.string().min(10).max(200),
   name: z.string().trim().min(1).max(120),
   workspaceName: z.string().trim().min(1).max(120),
+  /** Setup code printed by the installer; needed for the very first account on a fresh install. */
+  setupCode: z.string().trim().max(100).optional(),
 });
 
 export const domainSchema = z
