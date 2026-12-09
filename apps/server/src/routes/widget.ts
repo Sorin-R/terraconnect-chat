@@ -11,6 +11,7 @@ import {
   getConversation,
   listMessages,
   openConversationForVisitor,
+  endConversationByVisitor,
 } from "../services/chat.js";
 
 interface SiteRow {
@@ -126,6 +127,18 @@ export async function widgetRoutes(app: FastifyInstance) {
       const visitorId = await visitorFromToken(req, site);
       const body = sendSchema.parse(req.body);
       return visitorSend(app, site.id, site.workspace_id, visitorId, body.body, body.clientId);
+    },
+  );
+
+  /** REST fallback for "End chat" when the WebSocket is unavailable. */
+  app.post<{ Params: { siteKey: string } }>(
+    "/widget/:siteKey/end",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const site = await loadSite(req, req.params.siteKey);
+      cors(req, reply);
+      const visitorId = await visitorFromToken(req, site);
+      return { conversationId: await endConversationByVisitor(app.ctx.io, sql, site.workspace_id, visitorId) };
     },
   );
 }

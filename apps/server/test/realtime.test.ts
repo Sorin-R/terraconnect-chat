@@ -4,6 +4,7 @@ import { io as connect, type Socket } from "socket.io-client";
 import { EVENTS } from "@tc/shared";
 import type { Sql } from "../src/db/index.js";
 import { auth, registerOwner, setup } from "./helpers.js";
+import { skillForAi } from "../src/ai/skill.js";
 
 let app: FastifyInstance;
 let sql: Sql;
@@ -104,5 +105,48 @@ describe("realtime chat", () => {
     const agent = await open("/agent", { token: owner.accessToken });
     const ack = await agent.emitWithAck(EVENTS.messageSend, { conversationId: "00000000-0000-4000-8000-000000000000", body: "x" });
     expect(ack).toEqual({ ok: false, error: "Conversation not found" });
+  });
+
+  it("lets the visitor end the chat, then starts a new conversation on the next message", async () => {
+    const t = (await app.inject({ method: "POST", url: `/widget/${siteKey}/session`, headers: { origin: ORIGIN }, payload: {} })).json().visitorToken;
+    const agent = await open("/agent", { token: owner.accessToken });
+    const visitor = await open("/visitor", { siteKey, token: t }, ORIGIN);
+    const first = await visitor.emitWithAck(EVENTS.messageSend, { body: "Hi there", clientId: "e1" });
+    const firstId = first.data.conversationId as string;
+
+    const agentSees = next<{ conversation: { id: string; status: string } }>(agent, EVENTS.conversationUpdated);
+    const visitorSees = next<{ conversationId: string; status: string }>(visitor, EVENTS.conversationUpdated);
+    const ack = await visitor.emitWithAck(EVENTS.conversationEnd, {});
+    expect(ack).toEqual({ ok: true, data: { conversationId: firstId } });
+    expect((await agentSees).conversation).toMatchObject({ id: firstId, status: "closed" });
+    expect(await visitorSees).toEqual({ conversationId: firstId, status: "closed" });
+    const [sys] = await sql<{ body: string }[]>`select body from messages where conversation_id = ${firstId} and sender_type = 'system'`;
+    expect(sys?.body).toBe("The visitor ended the chat.");
+
+    // Ending again is harmless, and the next message opens a fresh conversation.
+    expect(await visitor.emitWithAck(EVENTS.conversationEnd, {})).toEqual({ ok: true, data: { conversationId: null } });
+    const second = await visitor.emitWithAck(EVENTS.messageSend, { body: "New question", clientId: "e2" });
+    expect(second.data.conversationId).not.toBe(firstId);
+  });
+
+  it("tells the visitor when the team closes the chat", async () => {
+    const t = (await app.inject({ method: "POST", url: `/widget/${siteKey}/session`, headers: { origin: ORIGIN }, payload: {} })).json().visitorToken;
+    const visitor = await open("/visitor", { siteKey, token: t }, ORIGIN);
+    const sent = await visitor.emitWithAck(EVENTS.messageSend, { body: "Thanks, that's all", clientId: "c1" });
+    const id = sent.data.conversationId as string;
+    const closed = next<{ conversationId: string; status: string }>(visitor, EVENTS.conversationUpdated);
+    const res = await app.inject({ method: "PATCH", url: `/conversations/${id}`, headers: auth(owner.accessToken), payload: { status: "closed" } });
+    expect(res.statusCode).toBe(200);
+    expect(await closed).toEqual({ conversationId: id, status: "closed" });
+  });
+
+  it("gives the AI the assistant name from the site settings", async () => {
+    const [site] = await sql<{ id: string }[]>`select id from sites where site_key = ${siteKey}`;
+    expect(await skillForAi(sql, site!.id)).not.toContain("Your name is");
+    const res = await app.inject({ method: "PATCH", url: `/sites/${site!.id}`, headers: auth(owner.accessToken), payload: { settings: { assistantName: "Pip", theme: "dark" } } });
+    expect(res.statusCode).toBe(200);
+    expect(await skillForAi(sql, site!.id)).toMatch(/^Your name is Pip\./);
+    const cfg = (await app.inject({ method: "GET", url: `/widget/${siteKey}/config`, headers: { origin: ORIGIN } })).json();
+    expect(cfg.settings).toMatchObject({ assistantName: "Pip", theme: "dark" });
   });
 });

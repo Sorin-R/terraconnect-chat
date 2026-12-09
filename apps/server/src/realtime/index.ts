@@ -4,7 +4,7 @@ import { EVENTS, messageBodySchema } from "@tc/shared";
 import { z } from "zod";
 import { originAllowed } from "../lib/origin.js";
 import { HttpError } from "../lib/errors.js";
-import { getConversation, markRead, NAMESPACES, rooms } from "../services/chat.js";
+import { endConversationByVisitor, getConversation, markRead, NAMESPACES, rooms } from "../services/chat.js";
 import { agentSend } from "../routes/conversations.js";
 import { visitorSend } from "../routes/widget.js";
 import { handoff } from "../ai/engine.js";
@@ -159,6 +159,14 @@ export function attachRealtime(app: FastifyInstance): IOServer {
       handler(socket, visitorSendSchema, allow, async (d) => {
         const res = await visitorSend(app, siteId, workspaceId, visitorId, d.body, d.clientId);
         return res;
+      }),
+    );
+
+    socket.on(
+      EVENTS.conversationEnd,
+      handler(socket, z.object({}).passthrough(), allow, async () => {
+        const conversationId = await endConversationByVisitor(io, sql, workspaceId, visitorId);
+        return { conversationId };
       }),
     );
 

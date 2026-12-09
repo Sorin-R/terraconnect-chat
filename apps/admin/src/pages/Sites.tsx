@@ -53,6 +53,24 @@ function SiteCard({ site, canAdmin, onChange }: { site: SiteDTO; canAdmin: boole
   const [embed, setEmbed] = useState<string>("");
   const [domains, setDomains] = useState(site.allowedDomains.join(", "));
   const [msg, setMsg] = useState<string | null>(null);
+  const [look, setLook] = useState({
+    title: site.settings.title ?? "Chat with us",
+    greeting: site.settings.greeting ?? "Hi! How can we help you today?",
+    primaryColor: site.settings.primaryColor ?? "#0b5fff",
+    theme: site.settings.theme ?? "light",
+    assistantName: site.settings.assistantName ?? "Assistant",
+    position: site.settings.position ?? "right",
+  });
+
+  async function saveLook() {
+    try {
+      await api(`/sites/${site.id}`, { method: "PATCH", body: { settings: look } });
+      setMsg("Chat appearance saved. Visitors see it on their next page load.");
+      onChange();
+    } catch (err) {
+      setMsg((err as Error).message);
+    }
+  }
 
   useEffect(() => {
     api<{ embedCode: string }>(`/sites/${site.id}`).then((d) => setEmbed(d.embedCode));
@@ -92,6 +110,31 @@ function SiteCard({ site, canAdmin, onChange }: { site: SiteDTO; canAdmin: boole
           <button className="danger" onClick={rotate}>New key</button>
         </div>
       )}
+      <h3>Chat appearance</h3>
+      <label>Title<input value={look.title} maxLength={80} onChange={(e) => setLook({ ...look, title: e.target.value })} disabled={!canAdmin} /></label>
+      <label>Greeting<input value={look.greeting} maxLength={500} onChange={(e) => setLook({ ...look, greeting: e.target.value })} disabled={!canAdmin} /></label>
+      <label>AI assistant name<input value={look.assistantName} maxLength={40} onChange={(e) => setLook({ ...look, assistantName: e.target.value })} disabled={!canAdmin} /></label>
+      <div className="row">
+        <label>
+          Main colour
+          <input type="color" value={look.primaryColor} onChange={(e) => setLook({ ...look, primaryColor: e.target.value })} disabled={!canAdmin} />
+        </label>
+        <label>
+          Theme
+          <select value={look.theme} onChange={(e) => setLook({ ...look, theme: e.target.value as "light" | "dark" })} disabled={!canAdmin}>
+            <option value="light">Light</option>
+            <option value="dark">Dark (for dark websites)</option>
+          </select>
+        </label>
+        <label>
+          Position
+          <select value={look.position} onChange={(e) => setLook({ ...look, position: e.target.value as "left" | "right" })} disabled={!canAdmin}>
+            <option value="right">Bottom right</option>
+            <option value="left">Bottom left</option>
+          </select>
+        </label>
+      </div>
+      {canAdmin && <button onClick={saveLook}>Save appearance</button>}
       {msg && <div className="small">{msg}</div>}
     </div>
   );

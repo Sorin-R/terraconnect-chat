@@ -51,3 +51,12 @@ export async function saveSkill(sql: Sql, siteId: string, content: string, userI
     return row!.version;
   });
 }
+
+/** The skill plus the assistant's name from the site settings ("Pip"), as the AI engine uses it. */
+export async function skillForAi(sql: Sql, siteId: string): Promise<string> {
+  const { content } = await getSkill(sql, siteId);
+  const [row] = await sql<{ name: string | null }[]>`select settings->>'assistantName' as name from sites where id = ${siteId}`;
+  const name = row?.name?.trim();
+  if (!name) return content;
+  return `Your name is ${name}. When you introduce yourself or are asked who you are, say you are ${name}, the website's AI assistant.\n\n${content}`;
+}

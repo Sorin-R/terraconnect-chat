@@ -31,12 +31,17 @@ export const domainSchema = z
   .toLowerCase()
   .regex(/^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(:\d{1,5})?$/, "Invalid domain");
 
+/** All optional with no defaults, so a partial update never resets other fields. The widget has its own fallbacks. */
 export const siteSettingsSchema = z
   .object({
-    primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#0b5fff"),
-    greeting: z.string().max(500).default("Hi! How can we help you today?"),
-    position: z.enum(["right", "left"]).default("right"),
-    title: z.string().max(80).default("Chat with us"),
+    primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/),
+    greeting: z.string().max(500),
+    position: z.enum(["right", "left"]),
+    title: z.string().max(80),
+    /** "dark" suits dark websites (dark panel, light text); "light" is the default. */
+    theme: z.enum(["light", "dark"]),
+    /** Name shown on AI replies and used by the AI to introduce itself, e.g. "Pip". */
+    assistantName: z.string().trim().max(40),
   })
   .partial();
 export type SiteSettings = z.infer<typeof siteSettingsSchema>;
@@ -47,7 +52,11 @@ export const createSiteSchema = z.object({
   settings: siteSettingsSchema.default({}),
 });
 
-export const updateSiteSchema = createSiteSchema.partial();
+export const updateSiteSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  allowedDomains: z.array(domainSchema).max(50).optional(),
+  settings: siteSettingsSchema.optional(),
+});
 
 export const createMemberSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
@@ -85,6 +94,8 @@ export const EVENTS = {
   requestHuman: "human:request",
   /** Sent to agents when a chat is handed to humans: { conversation, reason, summary }. */
   handoff: "handoff",
+  /** Visitor ended the chat from the widget. Server also sends conversation:updated { conversationId, status } to the visitor. */
+  conversationEnd: "conversation:end",
 } as const;
 
 export interface MessageDTO {

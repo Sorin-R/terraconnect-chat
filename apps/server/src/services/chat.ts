@@ -138,6 +138,25 @@ export function broadcastMessage(io: IOServer | undefined, workspaceId: string, 
 export function broadcastConversation(io: IOServer | undefined, workspaceId: string, conversation: ConversationDTO): void {
   if (!io) return;
   io.of(NAMESPACES.agent).to(rooms.workspace(workspaceId)).emit(EVENTS.conversationUpdated, { conversation });
+  // The widget only needs to know when its chat is closed or reopened.
+  io.of(NAMESPACES.visitor)
+    .to(rooms.visitor(conversation.visitorId))
+    .emit(EVENTS.conversationUpdated, { conversationId: conversation.id, status: conversation.status });
+}
+
+/** The visitor ends their open chat from the widget. Returns the closed conversation id, or null if none was open. */
+export async function endConversationByVisitor(io: IOServer | undefined, sql: Sql, workspaceId: string, visitorId: string): Promise<string | null> {
+  const rows = await sql<{ id: string }[]>`
+    update conversations set status = 'closed'
+    where id = (select id from conversations where visitor_id = ${visitorId} and status <> 'closed' order by created_at desc limit 1)
+    returning id`;
+  const id = rows[0]?.id;
+  if (!id) return null;
+  const { message } = await createMessage(sql, { conversationId: id, senderType: "system", body: "The visitor ended the chat." });
+  const conversation = (await getConversation(sql, id))!;
+  broadcastMessage(io, workspaceId, conversation, message);
+  broadcastConversation(io, workspaceId, conversation);
+  return id;
 }
 
 /** Mark messages from the other side as read; returns the ids marked. */

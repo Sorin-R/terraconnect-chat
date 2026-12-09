@@ -1,5 +1,5 @@
 import { io, type Socket } from "socket.io-client";
-import { css } from "./styles";
+import { css, palette } from "./styles";
 import { formatMessage } from "./format";
 
 interface Msg {
@@ -11,11 +11,13 @@ interface Msg {
 }
 interface Config {
   name: string;
-  settings: { primaryColor?: string; greeting?: string; position?: "left" | "right"; title?: string };
+  settings: { primaryColor?: string; greeting?: string; position?: "left" | "right"; title?: string; theme?: "light" | "dark"; assistantName?: string };
 }
 
-const EV = { send: "message:send", new: "message:new", read: "message:read", typing: "typing", delta: "ai:delta", done: "ai:done", human: "human:request" };
+const EV = { send: "message:send", new: "message:new", read: "message:read", typing: "typing", delta: "ai:delta", done: "ai:done", human: "human:request", end: "conversation:end", updated: "conversation:updated" };
 const ICON_CHAT = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3C6.5 3 2 6.9 2 11.6c0 2.6 1.4 4.9 3.6 6.5L5 22l4.2-2.3c.9.2 1.8.3 2.8.3 5.5 0 10-3.9 10-8.6S17.5 3 12 3z"/></svg>`;
+const ICON_MORE = `<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+const ICON_MIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>`;
 const ICON_SEND = `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M3 20.5l18-8.5L3 3.5v6.6l12 1.9-12 1.9z"/></svg>`;
 
 function currentScript(): HTMLScriptElement | null {
@@ -24,7 +26,14 @@ function currentScript(): HTMLScriptElement | null {
 
 class TerraconnectChat {
   private root!: ShadowRoot;
-  private els!: { panel: HTMLElement; msgs: HTMLElement; input: HTMLTextAreaElement; send: HTMLButtonElement; badge: HTMLElement; typing: HTMLElement; human: HTMLButtonElement };
+  private els!: {
+    panel: HTMLElement; msgs: HTMLElement; input: HTMLTextAreaElement; send: HTMLButtonElement; badge: HTMLElement; typing: HTMLElement; human: HTMLButtonElement;
+    menu: HTMLElement; more: HTMLButtonElement; confirm: HTMLElement; confirmText: HTMLElement; foot: HTMLElement; ended: HTMLElement; endItem: HTMLButtonElement;
+  };
+  private conversationId: string | null = null;
+  /** The chat was ended (by the visitor or the team): the composer is replaced by "Start a new chat". */
+  private isEnded = false;
+  private pendingConfirm: "end" | "new" | null = null;
   private socket: Socket | null = null;
   private token: string | null;
   private messages: Msg[] = [];
@@ -46,7 +55,7 @@ class TerraconnectChat {
     const s = this.config.settings;
     const color = /^#[0-9a-f]{6}$/i.test(s.primaryColor ?? "") ? s.primaryColor! : "#0b5fff";
     const style = document.createElement("style");
-    style.textContent = css(color, s.position === "left");
+    style.textContent = css(palette(color, s.theme === "dark" ? "dark" : "light"), s.position === "left");
     this.root.appendChild(style);
 
     const wrap = document.createElement("div");
@@ -54,10 +63,18 @@ class TerraconnectChat {
       <button class="launcher" aria-label="Open chat">${ICON_CHAT}<span class="badge"></span></button>
       <div class="panel" role="dialog" aria-label="Chat">
         <div class="head"><div><div class="title"></div><div class="sub">We usually reply in a few minutes</div></div><span style="flex:1"></span>
-          <button class="close" aria-label="Close chat">×</button></div>
+          <button class="icon more" aria-label="Chat options" aria-haspopup="menu" aria-expanded="false" title="Options">${ICON_MORE}</button>
+          <button class="icon close" aria-label="Minimise chat" title="Minimise">${ICON_MIN}</button>
+          <div class="menu" role="menu">
+            <button role="menuitem" class="new-item">Start a new chat</button>
+            <button role="menuitem" class="end-item danger">End chat</button>
+          </div></div>
+        <div class="confirm" role="alertdialog"><span class="confirm-text"></span>
+          <button class="btn confirm-yes">Yes</button><button class="btn ghost confirm-no">Cancel</button></div>
         <div class="msgs" aria-live="polite"></div>
         <div class="typing" hidden></div>
         <button class="human">Talk to a person</button>
+        <div class="ended"><div>This chat has ended. Thanks for talking to us!</div><button class="btn restart">Start a new chat</button></div>
         <div class="foot"><textarea rows="1" placeholder="Type your message…" aria-label="Message" maxlength="4000"></textarea>
           <button class="send" aria-label="Send" disabled>${ICON_SEND}</button></div>
         <div class="note">Replies may be written by an AI assistant. Chats are stored to help you.</div>
@@ -73,7 +90,33 @@ class TerraconnectChat {
       badge: q(".badge"),
       typing: q(".typing"),
       human: q(".human"),
+      menu: q(".menu"),
+      more: q(".more"),
+      confirm: q(".confirm"),
+      confirmText: q(".confirm-text"),
+      foot: q(".foot"),
+      ended: q(".ended"),
+      endItem: q(".end-item"),
     };
+    this.els.more.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.showMenu(!this.els.menu.classList.contains("open"));
+    });
+    this.root.addEventListener("click", (e) => {
+      if (!this.els.menu.contains(e.target as Node)) this.showMenu(false);
+    });
+    q<HTMLButtonElement>(".new-item").addEventListener("click", () => {
+      this.showMenu(false);
+      if (this.hasActiveChat()) this.askConfirm("new");
+      else this.startNewChat();
+    });
+    this.els.endItem.addEventListener("click", () => {
+      this.showMenu(false);
+      this.askConfirm("end");
+    });
+    q<HTMLButtonElement>(".confirm-yes").addEventListener("click", () => this.confirmYes());
+    q<HTMLButtonElement>(".confirm-no").addEventListener("click", () => this.askConfirm(null));
+    q<HTMLButtonElement>(".restart").addEventListener("click", () => this.startNewChat());
     q<HTMLButtonElement>(".launcher").addEventListener("click", () => this.toggle());
     q<HTMLButtonElement>(".close").addEventListener("click", () => this.toggle(false));
     this.els.send.addEventListener("click", () => this.submit());
@@ -110,9 +153,13 @@ class TerraconnectChat {
   private started: Promise<void> | null = null;
   private start(): Promise<void> {
     this.started ??= (async () => {
-      const session = await this.api<{ visitorToken: string; messages: Msg[] }>("/session", { visitorToken: this.token ?? undefined, pageUrl: location.href });
+      const session = await this.api<{ visitorToken: string; conversationId: string | null; messages: Msg[] }>("/session", {
+        visitorToken: this.token ?? undefined,
+        pageUrl: location.href,
+      });
       this.token = session.visitorToken;
       localStorage.setItem(this.storageKey, this.token);
+      this.conversationId = session.conversationId;
       this.messages = session.messages;
       this.render();
       this.connect();
@@ -123,7 +170,12 @@ class TerraconnectChat {
 
   private connect() {
     this.socket = io(`${this.base}/visitor`, { transports: ["websocket", "polling"], auth: { siteKey: this.siteKey, token: this.token } });
-    this.socket.on(EV.new, ({ message }: { message: Msg }) => {
+    this.socket.on(EV.updated, (d: { conversationId: string; status: string }) => {
+      if (d.conversationId !== this.conversationId) return;
+      if (d.status === "closed" && !this.isEnded) this.markEnded();
+    });
+    this.socket.on(EV.new, ({ message }: { message: Msg & { conversationId?: string } }) => {
+      if (this.isEnded || (message.conversationId && this.conversationId && message.conversationId !== this.conversationId)) return;
       if (this.messages.some((m) => m.id === message.id)) return;
       this.messages.push(message);
       this.render();
@@ -134,7 +186,7 @@ class TerraconnectChat {
     });
     this.socket.on(EV.typing, (d: { isTyping: boolean; from: string }) => {
       this.els.typing.hidden = !d.isTyping;
-      this.els.typing.textContent = d.from === "ai" ? "Assistant is writing…" : "Typing…";
+      this.els.typing.textContent = d.from === "ai" ? `${this.aiName()} is writing…` : "Typing…";
     });
     this.socket.on(EV.delta, (d: { streamId: string; delta: string }) => {
       let el = this.streaming.get(d.streamId);
@@ -205,9 +257,11 @@ class TerraconnectChat {
       if (this.socket?.connected) {
         const ack = await this.socket.timeout(10_000).emitWithAck(EV.send, { body, clientId });
         if (!ack.ok) throw new Error(ack.error);
+        this.conversationId = ack.data.conversationId;
         replace(ack.data.message);
       } else {
-        const res = await this.api<{ message: Msg }>("/messages", { body, clientId });
+        const res = await this.api<{ conversationId: string; message: Msg }>("/messages", { body, clientId });
+        this.conversationId = res.conversationId;
         replace(res.message);
       }
     } catch {
@@ -227,6 +281,65 @@ class TerraconnectChat {
     }
     await this.socket?.emitWithAck(EV.human, {}).catch(() => {});
     this.els.human.hidden = true;
+  }
+
+  private aiName() {
+    return this.config.settings.assistantName?.trim() || "Assistant";
+  }
+
+  private hasActiveChat() {
+    return !this.isEnded && this.messages.some((m) => m.senderType === "visitor");
+  }
+
+  private showMenu(open: boolean) {
+    this.els.menu.classList.toggle("open", open);
+    this.els.more.setAttribute("aria-expanded", String(open));
+    this.els.endItem.hidden = !this.hasActiveChat();
+  }
+
+  private askConfirm(kind: "end" | "new" | null) {
+    this.pendingConfirm = kind;
+    this.els.confirm.classList.toggle("open", !!kind);
+    this.els.confirmText.textContent =
+      kind === "end" ? "End this chat? You can start a new one any time." : "Start a new chat? This ends the current one.";
+  }
+
+  private async confirmYes() {
+    const kind = this.pendingConfirm;
+    this.askConfirm(null);
+    try {
+      await this.endChat();
+    } catch {
+      return this.system("Couldn't end the chat. Please try again.");
+    }
+    if (kind === "new") this.startNewChat();
+  }
+
+  private async endChat() {
+    if (this.socket?.connected) {
+      const ack = await this.socket.timeout(10_000).emitWithAck(EV.end, {});
+      if (!ack.ok) throw new Error(ack.error);
+    } else {
+      await this.api("/end", {});
+    }
+    this.markEnded();
+  }
+
+  private markEnded() {
+    this.isEnded = true;
+    this.els.typing.hidden = true;
+    this.render();
+  }
+
+  private startNewChat() {
+    this.isEnded = false;
+    this.conversationId = null;
+    this.messages = [];
+    this.streaming.forEach((el) => el.remove());
+    this.streaming.clear();
+    this.els.human.hidden = false;
+    this.render();
+    setTimeout(() => this.els.input.focus(), 50);
   }
 
   private bubble(cls: string, html: string) {
@@ -253,10 +366,11 @@ class TerraconnectChat {
     let lastWho = "";
     for (const msg of this.messages) {
       if (msg.senderType === "system") {
-        m.appendChild(this.bubble("sys", formatMessage(msg.body)));
+        const text = msg.body === "The visitor ended the chat." ? "You ended the chat." : msg.body;
+        m.appendChild(this.bubble("sys", formatMessage(text)));
         continue;
       }
-      const who = msg.senderType === "agent" ? "Team" : msg.senderType === "ai" ? "Assistant" : "";
+      const who = msg.senderType === "agent" ? "Team" : msg.senderType === "ai" ? this.aiName() : "";
       if (who && who !== lastWho) {
         const label = document.createElement("div");
         label.className = "who";
@@ -273,6 +387,9 @@ class TerraconnectChat {
       m.appendChild(el);
     }
     for (const el of this.streaming.values()) m.appendChild(el);
+    this.els.foot.hidden = this.isEnded;
+    this.els.human.hidden = this.isEnded || this.els.human.hidden;
+    this.els.ended.classList.toggle("open", this.isEnded);
     this.scroll();
   }
 

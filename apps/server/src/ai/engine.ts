@@ -4,7 +4,7 @@ import { aiReady, getSiteAi, loadProvider, recordUsage, tokensUsedThisMonth, typ
 import { searchKb, type KbHit } from "./kb.js";
 import { chat, type ChatMessage, type ProviderConn, type ToolDef } from "./llm.js";
 import { presetFor } from "./providers.js";
-import { getSkill } from "./skill.js";
+import { skillForAi } from "./skill.js";
 import { broadcastConversation, broadcastMessage, createMessage, getConversation, NAMESPACES, rooms } from "../services/chat.js";
 
 export const HANDOFF_MARKER = "[[HANDOFF]]";
@@ -91,7 +91,7 @@ export async function previewAnswer(app: FastifyInstance, siteId: string, messag
   if (!cfg.providerId || !cfg.model) throw new Error("Choose a provider and model first");
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const hits = await searchKb(kbDeps(app), siteId, lastUser);
-  const skill = (await getSkill(app.ctx.sql, siteId)).content;
+  const skill = await skillForAi(app.ctx.sql, siteId);
   const result = await complete(app, cfg, siteId, null, [...messages], hits, skill, () => {});
   return { reply: result.text, handoff: result.handoff, lead: result.lead, hits };
 }
@@ -161,7 +161,7 @@ export async function runAiTurn(app: FastifyInstance, conversationId: string): P
     .map((m) => ({ role: m.sender_type === "visitor" ? "user" : "assistant", content: m.body }));
   const lastVisitor = [...history].reverse().find((m) => m.sender_type === "visitor")?.body ?? "";
   const hits = await searchKb(kbDeps(app), conv.siteId, lastVisitor);
-  const skill = (await getSkill(sql, conv.siteId)).content;
+  const skill = await skillForAi(sql, conv.siteId);
 
   const visitorRoom = io?.of(NAMESPACES.visitor).to(rooms.visitor(conv.visitorId));
   const streamId = `ai-${Date.now()}`;
