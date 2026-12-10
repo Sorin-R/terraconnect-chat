@@ -128,6 +128,8 @@ The AI is off until you add a key. Open **AI assistant** in the console:
 4. **Skill**: the rules for how the assistant talks and when it hands a chat to a person. The default works well; edit it to add your tone, what not to promise, and when to call a human.
 5. **Test chat**: try it before visitors do.
 
+**Analytics** (in the console menu) shows chats per day, how many the AI handled alone, handovers and why, first reply times, missed chats, ratings, leads, busiest hours, top topics, and the questions the AI couldn't answer. After each chat ends, the AI reads it once to note its topic, intent, outcome, mood and buying readiness ("chat insights"). This uses a few hundred tokens per chat, and you can switch it off in **AI settings**. Mention in your website's privacy notice that chats may be analysed by your AI provider.
+
 When the AI can't help or a visitor asks for a person, the chat moves to **Needs you** in the inbox and your team gets a notification.
 
 ## 7. Add your team

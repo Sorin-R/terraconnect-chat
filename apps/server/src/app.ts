@@ -1,3 +1,4 @@
+import { runInsightsSweep } from "./ai/insights.js";
 import { readFile } from "node:fs/promises";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
@@ -13,6 +14,7 @@ import { SecretBox } from "./lib/crypto.js";
 import { expoTransport, PushService, type PushTransport } from "./services/push.js";
 import { BackupService } from "./services/backup.js";
 import { backupRoutes } from "./routes/backups.js";
+import { analyticsRoutes } from "./routes/analytics.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { HttpError } from "./lib/errors.js";
 import { attachRealtime } from "./realtime/index.js";
@@ -87,6 +89,7 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
     await scope.register(aiRoutes);
     await scope.register(deviceRoutes);
     await scope.register(backupRoutes);
+    await scope.register(analyticsRoutes);
   });
   await app.register(widgetRoutes);
 
@@ -109,7 +112,25 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
           }
         }, 10 * 60_000);
   nightly?.unref();
+  // Chat insights for Analytics: summarise finished chats in small batches.
+  let sweeping = false;
+  const insights =
+    config.NODE_ENV === "test"
+      ? null
+      : setInterval(async () => {
+          if (sweeping) return;
+          sweeping = true;
+          try {
+            await runInsightsSweep(app);
+          } catch (err) {
+            app.log.warn({ err }, "insights sweep failed");
+          } finally {
+            sweeping = false;
+          }
+        }, 2 * 60_000);
+  insights?.unref();
   app.addHook("onClose", async () => {
+    if (insights) clearInterval(insights);
     if (realert) clearInterval(realert);
     if (nightly) clearInterval(nightly);
     app.ctx.io?.close();

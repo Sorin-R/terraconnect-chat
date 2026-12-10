@@ -29,6 +29,7 @@ interface AiConfig {
   embeddingProviderId: string | null;
   embeddingModel: string | null;
   monthlyTokenBudget: number | null;
+  insightsEnabled: boolean;
 }
 interface Source {
   id: string;
@@ -233,6 +234,10 @@ function SettingsTab({ siteId, providers, presets }: { siteId: string; providers
         <label>Embedding model<input value={cfg.embeddingModel ?? ""} onChange={(e) => set({ embeddingModel: e.target.value || null })} placeholder={hint(cfg.embeddingProviderId, true)} /></label>
       </div>
       <label>Monthly token budget (empty = no limit)<input type="number" min="0" value={cfg.monthlyTokenBudget ?? ""} onChange={(e) => set({ monthlyTokenBudget: e.target.value ? Number(e.target.value) : null })} /></label>
+      <label className="check">
+        <input type="checkbox" checked={cfg.insightsEnabled} onChange={(e) => set({ insightsEnabled: e.target.checked })} />
+        Chat insights for Analytics: after each chat, the AI notes its topic, intent, outcome and sentiment (uses a few hundred tokens per chat)
+      </label>
       <div className="row"><button onClick={save}>Save settings</button>{msg && <span className="small">{msg}</span>}</div>
     </div>
   );

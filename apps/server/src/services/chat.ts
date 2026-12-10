@@ -48,6 +48,9 @@ interface ConversationRow {
   site_name?: string;
   handoff_summary?: string | null;
   unread_count?: number;
+  rating?: "good" | "bad" | null;
+  exclude_from_analytics?: boolean;
+  insights?: ConversationDTO["insights"];
 }
 
 export function toConversationDTO(r: ConversationRow): ConversationDTO {
@@ -65,6 +68,9 @@ export function toConversationDTO(r: ConversationRow): ConversationDTO {
     siteName: r.site_name,
     handoffSummary: r.handoff_summary ?? null,
     unreadCount: r.unread_count ?? 0,
+    rating: r.rating ?? null,
+    excludeFromAnalytics: r.exclude_from_analytics ?? false,
+    insights: r.insights ?? null,
   };
 }
 
@@ -90,9 +96,16 @@ export async function openConversationForVisitor(sql: Sql, siteId: string, visit
   const [ai] = await sql<{ ready: boolean }[]>`
     select (enabled and provider_id is not null and model is not null) as ready from site_ai where site_id = ${siteId}`;
   const status = ai?.ready ? "ai" : "waiting_human";
+  const waiting = status === "waiting_human";
   const created = await sql<{ id: string }[]>`
-    insert into conversations (site_id, visitor_id, status, handoff_at)
-    values (${siteId}, ${visitorId}, ${status}, ${status === "waiting_human" ? new Date() : null}) returning id`;
+    insert into conversations (site_id, visitor_id, status, handoff_at, first_handoff_at, handoff_kind, entry_page, device)
+    select ${siteId}, ${visitorId}, ${status}, ${waiting ? sql`now()` : null}, ${waiting ? sql`now()` : null}, ${waiting ? "no_ai" : null},
+      left(v.meta->>'pageUrl', 500),
+      case when v.meta->>'userAgent' ~* 'ipad|tablet' then 'tablet'
+           when v.meta->>'userAgent' ~* 'mobi|iphone|android' then 'mobile'
+           when v.meta->>'userAgent' is not null then 'desktop' end
+    from visitors v where v.id = ${visitorId}
+    returning id`;
   return created[0]!.id;
 }
 
@@ -147,7 +160,7 @@ export function broadcastConversation(io: IOServer | undefined, workspaceId: str
 /** The visitor ends their open chat from the widget. Returns the closed conversation id, or null if none was open. */
 export async function endConversationByVisitor(io: IOServer | undefined, sql: Sql, workspaceId: string, visitorId: string): Promise<string | null> {
   const rows = await sql<{ id: string }[]>`
-    update conversations set status = 'closed'
+    update conversations set status = 'closed', closed_by = 'visitor'
     where id = (select id from conversations where visitor_id = ${visitorId} and status <> 'closed' order by created_at desc limit 1)
     returning id`;
   const id = rows[0]?.id;

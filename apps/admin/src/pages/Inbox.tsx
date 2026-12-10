@@ -14,7 +14,13 @@ const TABS: { key: ConversationStatus | "mine"; label: string }[] = [
 export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) {
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("waiting_human");
   const [conversations, setConversations] = useState<ConversationDTO[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  // Opened from Analytics with ?c=<id>: show that chat whatever tab it is in.
+  const linkedId = new URLSearchParams(window.location.search).get("c");
+  const [selected, setSelected] = useState<string | null>(linkedId);
+  const [linked, setLinked] = useState<ConversationDTO | null>(null);
+  useEffect(() => {
+    if (linkedId) api<{ conversation: ConversationDTO }>(`/conversations/${linkedId}`).then((r) => setLinked(r.conversation), () => {});
+  }, [linkedId]);
   const [messages, setMessages] = useState<MessageDTO[]>([]);
   const [typing, setTyping] = useState(false);
   const [draft, setDraft] = useState("");
@@ -75,7 +81,10 @@ export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) 
     });
   }
 
-  const current = useMemo(() => conversations.find((c) => c.id === selected), [conversations, selected]);
+  const current = useMemo(
+    () => conversations.find((c) => c.id === selected) ?? (linked?.id === selected ? linked : undefined),
+    [conversations, selected, linked],
+  );
 
   async function send(e: FormEvent) {
     e.preventDefault();
@@ -91,6 +100,13 @@ export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) 
   async function setStatus(status: ConversationStatus) {
     if (!selected) return;
     await api(`/conversations/${selected}`, { method: "PATCH", body: { status } });
+  }
+
+  async function toggleExclude() {
+    if (!current) return;
+    const updated = await api<ConversationDTO>(`/conversations/${current.id}`, { method: "PATCH", body: { excludeFromAnalytics: !current.excludeFromAnalytics } });
+    setConversations((list) => list.map((c) => (c.id === updated.id ? updated : c)));
+    if (linked?.id === updated.id) setLinked(updated);
   }
 
   const visible = conversations.filter((c) => (tab === "mine" ? c.assigneeId === me.user.id && c.status !== "closed" : c.status === tab));
@@ -126,9 +142,16 @@ export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) 
             <div className="chat-head row between">
               <div>
                 <strong>{current.visitorName ?? current.visitorEmail ?? "Visitor"}</strong>
-                <div className="small muted">{current.siteName} · {current.status.replace("_", " ")}</div>
+                <div className="small muted">
+                  {current.siteName} · {current.status.replace("_", " ")}
+                  {current.rating && <> · rated {current.rating === "good" ? "👍" : "👎"}</>}
+                  {current.insights && <> · {current.insights.topic}</>}
+                </div>
               </div>
               <div className="row">
+                <button className="secondary" title="Test chats and spam shouldn't count in Analytics" onClick={toggleExclude}>
+                  {current.excludeFromAnalytics ? "Count in analytics" : "Exclude from analytics"}
+                </button>
                 {current.status === "ai" && <button className="secondary" onClick={() => setStatus("human")}>Take over</button>}
                 {(current.status === "human" || current.status === "waiting_human") && (
                   <button className="secondary" onClick={() => setStatus("ai")}>Hand back to AI</button>
@@ -141,6 +164,12 @@ export function InboxPage({ workspaceId, me }: { workspaceId: string; me: Me }) 
               </div>
             </div>
             {current.handoffSummary && current.status !== "ai" && <div className="handoff-note">AI handoff: {current.handoffSummary}</div>}
+            {current.insights?.summary && (
+              <div className="handoff-note">
+                Chat summary: {current.insights.summary}
+                {current.insights.readiness === "hot" && " · Hot lead"}
+              </div>
+            )}
             <div className="messages">
               {messages.map((m) => (
                 <div key={m.id} className={`bubble ${m.senderType === "visitor" ? "in" : m.senderType === "system" ? "sys" : "out"}`}>

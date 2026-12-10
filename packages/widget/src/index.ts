@@ -74,7 +74,7 @@ class TerraconnectChat {
         <div class="msgs" aria-live="polite"></div>
         <div class="typing" hidden></div>
         <button class="human">Talk to a person</button>
-        <div class="ended"><div>This chat has ended. Thanks for talking to us!</div><button class="btn restart">Start a new chat</button></div>
+        <div class="ended"><div>This chat has ended. Thanks for talking to us!</div><div class="rate"><span>How was this chat?</span><button class="rate-btn" data-r="good" aria-label="Good">👍</button><button class="rate-btn" data-r="bad" aria-label="Bad">👎</button></div><div class="rated" hidden>Thanks for your feedback!</div><button class="btn restart">Start a new chat</button></div>
         <div class="foot"><textarea rows="1" placeholder="Type your message…" aria-label="Message" maxlength="4000"></textarea>
           <button class="send" aria-label="Send" disabled>${ICON_SEND}</button></div>
         <div class="note">Replies may be written by an AI assistant. Chats are stored to help you.</div>
@@ -118,6 +118,7 @@ class TerraconnectChat {
     q<HTMLButtonElement>(".confirm-no").addEventListener("click", () => this.askConfirm(null));
     q<HTMLButtonElement>(".restart").addEventListener("click", () => this.startNewChat());
     q<HTMLButtonElement>(".launcher").addEventListener("click", () => this.toggle());
+    this.root.querySelectorAll<HTMLButtonElement>(".rate-btn").forEach((b) => b.addEventListener("click", () => this.rate(b.dataset.r as "good" | "bad")));
     q<HTMLButtonElement>(".close").addEventListener("click", () => this.toggle(false));
     this.els.send.addEventListener("click", () => this.submit());
     this.els.human.addEventListener("click", () => this.requestHuman());
@@ -215,9 +216,26 @@ class TerraconnectChat {
     });
   }
 
+  private openCounted = false;
+  private endedConversationId: string | null = null;
+
+  /** Thumbs up or down for the chat that just ended (one rating per chat). */
+  private rate(rating: "good" | "bad") {
+    const id = this.endedConversationId;
+    const rate = this.root.querySelector<HTMLElement>(".rate")!;
+    const done = this.root.querySelector<HTMLElement>(".rated")!;
+    rate.hidden = true;
+    done.hidden = false;
+    if (id) this.api("/rate", { conversationId: id, rating }).catch(() => {});
+  }
+
   private toggle(force?: boolean) {
     this.open = force ?? !this.open;
     this.els.panel.classList.toggle("open", this.open);
+    if (this.open && !this.openCounted) {
+      this.openCounted = true;
+      fetch(`${this.base}/widget/${this.siteKey}/open`, { method: "POST" }).catch(() => {});
+    }
     if (this.open) {
       this.unread = 0;
       this.els.badge.style.display = "none";
@@ -327,6 +345,10 @@ class TerraconnectChat {
 
   private markEnded() {
     this.isEnded = true;
+    this.endedConversationId = this.conversationId;
+    const rate = this.root.querySelector<HTMLElement>(".rate");
+    if (rate) rate.hidden = !this.conversationId;
+    this.root.querySelector<HTMLElement>(".rated")!.hidden = true;
     this.els.typing.hidden = true;
     this.render();
   }

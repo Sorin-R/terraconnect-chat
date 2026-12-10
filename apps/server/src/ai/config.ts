@@ -14,6 +14,8 @@ export interface SiteAiConfig {
   embeddingProviderId: string | null;
   embeddingModel: string | null;
   monthlyTokenBudget: number | null;
+  /** After each chat, extract topic, intent, outcome... for analytics (costs a few tokens per chat). */
+  insightsEnabled: boolean;
 }
 
 interface Row {
@@ -27,6 +29,7 @@ interface Row {
   embedding_provider_id: string | null;
   embedding_model: string | null;
   monthly_token_budget: number | null;
+  insights_enabled: boolean;
 }
 
 export async function getSiteAi(sql: Sql, siteId: string): Promise<SiteAiConfig> {
@@ -42,6 +45,7 @@ export async function getSiteAi(sql: Sql, siteId: string): Promise<SiteAiConfig>
     embeddingProviderId: r?.embedding_provider_id ?? null,
     embeddingModel: r?.embedding_model ?? null,
     monthlyTokenBudget: r?.monthly_token_budget ?? null,
+    insightsEnabled: r?.insights_enabled ?? true,
   };
 }
 
@@ -64,7 +68,7 @@ export async function tokensUsedThisMonth(sql: Sql, siteId: string): Promise<num
 
 export async function recordUsage(
   sql: Sql,
-  e: { siteId: string; conversationId?: string | null; kind: "chat" | "embedding"; providerKind: string; model: string; input: number; output: number },
+  e: { siteId: string; conversationId?: string | null; kind: "chat" | "embedding" | "insights"; providerKind: string; model: string; input: number; output: number },
 ) {
   await sql`insert into usage_events (site_id, conversation_id, kind, provider_kind, model, input_tokens, output_tokens)
     values (${e.siteId}, ${e.conversationId ?? null}, ${e.kind}, ${e.providerKind}, ${e.model}, ${e.input}, ${e.output})`;

@@ -75,6 +75,7 @@ export const createMemberSchema = z.object({
 export const updateConversationSchema = z.object({
   status: z.enum(CONVERSATION_STATUSES).optional(),
   assigneeId: z.string().uuid().nullable().optional(),
+  excludeFromAnalytics: z.boolean().optional(),
 });
 
 export const visitorSessionSchema = z.object({
@@ -130,6 +131,24 @@ export interface ConversationDTO {
   siteName?: string;
   handoffSummary?: string | null;
   unreadCount?: number;
+  rating?: "good" | "bad" | null;
+  excludeFromAnalytics?: boolean;
+  insights?: ConversationInsights | null;
+}
+
+/** What the AI extracted from a finished chat, for analytics. "unknown" when the chat doesn't say. */
+export interface ConversationInsights {
+  topic: string;
+  service: string | null;
+  intent: "sales" | "pricing" | "support" | "booking" | "complaint" | "job" | "partnership" | "spam" | "other";
+  outcome: "answered" | "lead_captured" | "handed_to_human" | "unresolved" | "abandoned";
+  sentiment: "positive" | "neutral" | "negative";
+  readiness: "hot" | "warm" | "cold" | "unknown";
+  budget: string | null;
+  timeline: string | null;
+  unansweredQuestion: string | null;
+  summary: string;
+  language: string | null;
 }
 
 export interface SiteDTO {

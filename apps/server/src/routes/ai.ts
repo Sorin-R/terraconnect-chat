@@ -29,6 +29,7 @@ const aiSchema = z.object({
   embeddingProviderId: z.string().uuid().nullable(),
   embeddingModel: z.string().trim().max(200).nullable(),
   monthlyTokenBudget: z.number().int().min(0).nullable(),
+  insightsEnabled: z.boolean().default(true),
 });
 
 const sourceSchema = z.discriminatedUnion("kind", [
@@ -135,13 +136,13 @@ export async function aiRoutes(app: FastifyInstance) {
     if (b.enabled && (!b.providerId || !b.model)) throw badRequest("Choose a provider and a model before switching the AI on");
     const prev = await getSiteAi(sql, req.params.id);
     await sql`
-      insert into site_ai (site_id, enabled, provider_id, model, temperature, max_tokens, fallbacks, embedding_provider_id, embedding_model, monthly_token_budget, updated_at)
+      insert into site_ai (site_id, enabled, provider_id, model, temperature, max_tokens, fallbacks, embedding_provider_id, embedding_model, monthly_token_budget, insights_enabled, updated_at)
       values (${req.params.id}, ${b.enabled}, ${b.providerId}, ${b.model}, ${b.temperature}, ${b.maxTokens}, ${sql.json(b.fallbacks)},
-        ${b.embeddingProviderId}, ${b.embeddingModel}, ${b.monthlyTokenBudget}, now())
+        ${b.embeddingProviderId}, ${b.embeddingModel}, ${b.monthlyTokenBudget}, ${b.insightsEnabled}, now())
       on conflict (site_id) do update set enabled = excluded.enabled, provider_id = excluded.provider_id, model = excluded.model,
         temperature = excluded.temperature, max_tokens = excluded.max_tokens, fallbacks = excluded.fallbacks,
         embedding_provider_id = excluded.embedding_provider_id, embedding_model = excluded.embedding_model,
-        monthly_token_budget = excluded.monthly_token_budget, updated_at = now()`;
+        monthly_token_budget = excluded.monthly_token_budget, insights_enabled = excluded.insights_enabled, updated_at = now()`;
     await sql`insert into audit_log (workspace_id, user_id, action, data)
       values (${wid}, ${req.userId!}, 'site_ai.updated', ${sql.json({ siteId: req.params.id, enabled: b.enabled })})`;
     // A new embedding model means old vectors no longer match: re-index everything.

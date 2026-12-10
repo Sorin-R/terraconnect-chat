@@ -70,8 +70,44 @@ export async function widgetRoutes(app: FastifyInstance) {
   app.get<{ Params: { siteKey: string } }>("/widget/:siteKey/config", async (req, reply) => {
     const site = await loadSite(req, req.params.siteKey);
     cors(req, reply);
+    await countWidget(site.id, "loads");
     return { siteId: site.id, name: site.name, settings: site.settings };
   });
+
+  // Day boundaries in the server's time zone, so the funnel lines up with the analytics charts.
+  const countWidget = (siteId: string, what: "loads" | "opens") =>
+    sql`insert into widget_daily (site_id, day, ${sql(what)}) values (${siteId}, (now() at time zone ${config.TIMEZONE})::date, 1)
+      on conflict (site_id, day) do update set ${sql(what)} = widget_daily.${sql(what)} + 1`.catch((err) => app.log.warn({ err }, "widget count failed"));
+
+  /** The visitor opened the chat panel (counted once per page view by the widget). */
+  app.post<{ Params: { siteKey: string } }>(
+    "/widget/:siteKey/open",
+    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const site = await loadSite(req, req.params.siteKey);
+      cors(req, reply);
+      await countWidget(site.id, "opens");
+      return reply.code(204).send();
+    },
+  );
+
+  const rateSchema = z.object({ conversationId: z.string().uuid(), rating: z.enum(["good", "bad"]) });
+
+  /** Thumbs up or down at the end of a chat. Only the visitor of that chat can rate it. */
+  app.post<{ Params: { siteKey: string } }>(
+    "/widget/:siteKey/rate",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const site = await loadSite(req, req.params.siteKey);
+      cors(req, reply);
+      const visitorId = await visitorFromToken(req, site);
+      const body = rateSchema.parse(req.body);
+      const rows = await sql`update conversations set rating = ${body.rating}, rated_at = now()
+        where id = ${body.conversationId} and visitor_id = ${visitorId} and site_id = ${site.id} returning id`;
+      if (!rows.length) throw notFound("Conversation not found");
+      return reply.code(204).send();
+    },
+  );
 
   /** Start or resume a visitor session. Returns a token the widget keeps in localStorage. */
   app.post<{ Params: { siteKey: string } }>(

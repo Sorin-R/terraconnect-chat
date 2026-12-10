@@ -144,11 +144,11 @@ export async function runAiTurn(app: FastifyInstance, conversationId: string): P
   const workspaceId = site!.workspace_id;
 
   if (!aiReady(cfg)) {
-    await handoff(app, workspaceId, conv, "AI is not set up for this website", null, false);
+    await handoff(app, workspaceId, conv, "AI is not set up for this website", null, false, "ai_off");
     return { reply: null, handedOff: true, hits: [] };
   }
   if (cfg.monthlyTokenBudget && (await tokensUsedThisMonth(sql, conv.siteId)) >= cfg.monthlyTokenBudget) {
-    await handoff(app, workspaceId, conv, "Monthly AI budget reached", null, true);
+    await handoff(app, workspaceId, conv, "Monthly AI budget reached", null, true, "budget");
     return { reply: null, handedOff: true, hits: [] };
   }
 
@@ -161,6 +161,12 @@ export async function runAiTurn(app: FastifyInstance, conversationId: string): P
     .map((m) => ({ role: m.sender_type === "visitor" ? "user" : "assistant", content: m.body }));
   const lastVisitor = [...history].reverse().find((m) => m.sender_type === "visitor")?.body ?? "";
   const hits = await searchKb(kbDeps(app), conv.siteId, lastVisitor);
+  const started = Date.now();
+  const recordTurn = (outcome: "answered" | "handoff" | "error") =>
+    sql`insert into ai_turns (conversation_id, site_id, question, kb_hits, latency_ms, outcome)
+      values (${conversationId}, ${conv.siteId}, ${lastVisitor.slice(0, 500)}, ${hits.length}, ${Date.now() - started}, ${outcome})`.catch((err) =>
+      app.log.warn({ err }, "could not record AI turn"),
+    );
   const skill = await skillForAi(sql, conv.siteId);
 
   const visitorRoom = io?.of(NAMESPACES.visitor).to(rooms.visitor(conv.visitorId));
@@ -175,7 +181,8 @@ export async function runAiTurn(app: FastifyInstance, conversationId: string): P
     app.log.warn({ err }, "all AI providers failed");
     visitorRoom?.emit(EVENTS.typing, { isTyping: false, from: "ai" });
     await sql`update conversations set ai_failures = ai_failures + 1 where id = ${conversationId}`;
-    await handoff(app, workspaceId, conv, "The AI could not answer (provider error)", null, true);
+    await recordTurn("error");
+    await handoff(app, workspaceId, conv, "The AI could not answer (provider error)", null, true, "ai_error");
     return { reply: null, handedOff: true, hits, error: (err as Error).message };
   }
   visitorRoom?.emit(EVENTS.typing, { isTyping: false, from: "ai" });
@@ -195,8 +202,9 @@ export async function runAiTurn(app: FastifyInstance, conversationId: string): P
     broadcastMessage(io, workspaceId, fresh, message);
     visitorRoom?.emit(EVENTS.aiDone, { streamId, messageId: message.id });
   }
+  await recordTurn(result.handoff ? "handoff" : "answered");
   if (result.handoff) {
-    await handoff(app, workspaceId, conv, result.handoff.reason, result.handoff.summary, !reply);
+    await handoff(app, workspaceId, conv, result.handoff.reason, result.handoff.summary, !reply, "ai_decision");
   }
   return { reply: reply || null, handedOff: !!result.handoff, hits };
 }
@@ -298,9 +306,19 @@ async function completeWith(
   return { text, handoff, lead };
 }
 
-export async function handoff(app: FastifyInstance, workspaceId: string, conv: ConversationDTO, reason: string, summary: string | null, tellVisitor: boolean) {
+export type HandoffKind = "visitor_request" | "ai_decision" | "ai_error" | "ai_off" | "budget";
+
+export async function handoff(
+  app: FastifyInstance,
+  workspaceId: string,
+  conv: ConversationDTO,
+  reason: string,
+  summary: string | null,
+  tellVisitor: boolean,
+  kind: HandoffKind = "ai_decision",
+) {
   const { sql, io } = app.ctx;
-  const moved = await sql`update conversations set status = 'waiting_human', handoff_summary = ${summary ?? reason}, handoff_at = now(), realerted_at = null
+  const moved = await sql`update conversations set status = 'waiting_human', handoff_kind = ${kind}, handoff_summary = ${summary ?? reason}, handoff_at = now(), realerted_at = null
     where id = ${conv.id} and status = 'ai' returning id`;
   if (tellVisitor) {
     const { message } = await createMessage(sql, {

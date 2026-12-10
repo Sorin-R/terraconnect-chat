@@ -82,6 +82,10 @@ button { font: inherit; }
 .send:disabled { opacity: .45; cursor: default; }
 .ended { display: none; flex-direction: column; align-items: center; gap: 10px; padding: 14px; border-top: 1px solid ${p.border}; background: ${p.panel}; text-align: center; font-size: 13px; color: ${p.muted}; }
 .ended.open { display: flex; }
+.rate { display: flex; align-items: center; gap: 6px; }
+.rate[hidden], .rated[hidden] { display: none; }
+.rate-btn { background: transparent; border: 1px solid ${p.border}; border-radius: 999px; padding: 4px 10px; font-size: 16px; cursor: pointer; line-height: 1.2; }
+.rate-btn:hover { border-color: ${p.primary}; }
 .human { font-size: 12px; border: none; color: ${p.primary}; cursor: pointer; padding: 6px 14px 8px; text-align: left; background: ${p.panel}; }
 .note { font-size: 10px; color: ${p.muted}; text-align: center; padding: 0 0 8px; background: ${p.panel}; }
 [hidden] { display: none !important; }

@@ -176,7 +176,7 @@ export function attachRealtime(app: FastifyInstance): IOServer {
         const conversationId = await openConversationId();
         if (!conversationId) return { status: "none" };
         const conv = (await getConversation(sql, conversationId))!;
-        if (conv.status === "ai") await handoff(app, workspaceId, conv, "Visitor asked for a person", null, true);
+        if (conv.status === "ai") await handoff(app, workspaceId, conv, "Visitor asked for a person", null, true, "visitor_request");
         return { status: "waiting_human" };
       }),
     );

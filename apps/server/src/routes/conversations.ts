@@ -73,7 +73,12 @@ export async function conversationRoutes(app: FastifyInstance) {
       const member = await sql`select 1 from memberships where workspace_id = ${workspaceId} and user_id = ${body.assigneeId}`;
       if (!member.length) throw badRequest("Assignee is not a member of this workspace");
     }
-    if (body.status !== undefined) await sql`update conversations set status = ${body.status} where id = ${req.params.id}`;
+    if (body.status !== undefined) {
+      await sql`update conversations set status = ${body.status}, closed_by = ${body.status === "closed" ? "agent" : null} where id = ${req.params.id}`;
+    }
+    if (body.excludeFromAnalytics !== undefined) {
+      await sql`update conversations set exclude_from_analytics = ${body.excludeFromAnalytics} where id = ${req.params.id}`;
+    }
     if (body.assigneeId !== undefined) await sql`update conversations set assignee_id = ${body.assigneeId} where id = ${req.params.id}`;
     const conversation = (await getConversation(sql, req.params.id))!;
     broadcastConversation(app.ctx.io, workspaceId, conversation);
@@ -99,7 +104,8 @@ export async function agentSend(
     await sql`
       update conversations set
         status = case when status in ('ai', 'waiting_human') then 'human'::conversation_status else status end,
-        assignee_id = coalesce(assignee_id, ${userId})
+        assignee_id = coalesce(assignee_id, ${userId}),
+        first_agent_reply_at = coalesce(first_agent_reply_at, now())
       where id = ${conversationId}`;
   }
   const conversation = (await getConversation(sql, conversationId))!;
