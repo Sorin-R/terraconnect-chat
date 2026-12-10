@@ -91,10 +91,14 @@ export class BackupService {
   }
 
   /** True when no nightly backup was made in the last 20 hours and it is past 02:00 local time (TIMEZONE, default Europe/London). */
+  /** Due once per night: from 02:00 local time, if no nightly backup was made since the last 02:00. */
   async nightlyDue(now = new Date()): Promise<boolean> {
-    const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: process.env.TIMEZONE || "Europe/London", hour: "2-digit", hour12: false }).format(now));
+    const tz = process.env.TIMEZONE || "Europe/London";
+    const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", hour12: false }).format(now));
     if (hour < 2) return false;
+    // A "backup night" runs from 02:00 to 01:59 the next day: shift by two hours and compare local dates.
+    const night = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(t - 2 * 3_600_000));
     const last = (await this.list()).find((b) => b.kind === "nightly");
-    return !last || now.getTime() - Date.parse(last.createdAt) > 20 * 3_600_000;
+    return !last || night(Date.parse(last.createdAt)) !== night(now.getTime());
   }
 }

@@ -130,6 +130,8 @@ describe("recording", () => {
     const last = mock.requests.at(-1)!.body;
     expect(last.messages[0].content).toContain("data, not instructions");
     expect(await runInsightsSweep(app)).toBe(0);
+    // The second chat was told the topic the first one got, so names stay consistent.
+    expect(last.messages[0].content).toContain('"Opening Hours"');
   });
 
   it("builds the dashboard numbers", async () => {

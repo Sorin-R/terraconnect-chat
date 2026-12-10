@@ -98,12 +98,20 @@ export async function extractInsights(app: FastifyInstance, conversationId: stri
       select sender_type, body from messages where conversation_id = ${conversationId} order by created_at limit 200`;
     if (!rows.some((r) => r.sender_type === "visitor")) return (await mark("skipped:empty"), "skipped");
 
+    // Existing topics keep names consistent ("Website Request" vs "Website Inquiry" would split the chart).
+    const known = await sql<{ topic: string }[]>`
+      select insights->>'topic' as topic from conversations
+      where site_id = ${conv.site_id} and insights is not null and created_at > now() - interval '90 days'
+      group by 1 order by count(*) desc limit 30`;
+    const topicHint = known.length
+      ? `\nTopics already used on this website (reuse one when it fits, only create a new one if none fits): ${known.map((k) => JSON.stringify(k.topic)).join(", ")}`
+      : "";
     const conn = await loadProvider(sql, box, cfg.providerId);
     if (!conn) return (await mark("skipped:no-provider"), "skipped");
     const res = await chat(conn, {
       model: cfg.model,
       messages: [
-        { role: "system", content: PROMPT },
+        { role: "system", content: PROMPT + topicHint },
         { role: "user", content: `<transcript>\n${transcript(rows)}\n</transcript>` },
       ],
       temperature: 0,

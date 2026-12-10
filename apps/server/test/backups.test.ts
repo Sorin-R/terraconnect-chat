@@ -82,4 +82,20 @@ describe("backups", () => {
     expect(await svc.nightlyDue(new Date("2026-12-10T01:30:00Z"))).toBe(false); // 01:30 London
     expect(await svc.nightlyDue(new Date("2026-12-10T02:30:00Z"))).toBe(true);
   });
+
+  it("runs at 02:00 even when the last nightly backup was made late the evening before", async () => {
+    const d = mkdtempSync(join(tmpdir(), "tc-due2-"));
+    const svc = new BackupService(d, TEST_DB, 14);
+    const f = join(d, "tc-chat-nightly-20261209-201100.dump");
+    writeFileSync(f, "x");
+    const t = new Date("2026-12-09T20:11:00Z");
+    utimesSync(f, t, t);
+    expect(await svc.nightlyDue(new Date("2026-12-09T23:00:00Z"))).toBe(false); // same backup night
+    expect(await svc.nightlyDue(new Date("2026-12-10T02:05:00Z"))).toBe(true); // next night, 6 hours later
+    const g = join(d, "tc-chat-nightly-20261210-020500.dump");
+    writeFileSync(g, "x");
+    const t2 = new Date("2026-12-10T02:05:00Z");
+    utimesSync(g, t2, t2);
+    expect(await svc.nightlyDue(new Date("2026-12-10T15:00:00Z"))).toBe(false);
+  });
 });
