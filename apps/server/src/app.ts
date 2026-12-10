@@ -1,4 +1,5 @@
 import { runInsightsSweep } from "./ai/insights.js";
+import { closeIdleConversations } from "./services/chat.js";
 import { readFile } from "node:fs/promises";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
@@ -129,8 +130,15 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
           }
         }, 2 * 60_000);
   insights?.unref();
+  // End chats that have gone quiet (site setting, default 5 minutes).
+  const idleClose =
+    config.NODE_ENV === "test"
+      ? null
+      : setInterval(() => void closeIdleConversations(app.ctx.io, sql).catch((err) => app.log.warn({ err }, "idle close failed")), 30_000);
+  idleClose?.unref();
   app.addHook("onClose", async () => {
     if (insights) clearInterval(insights);
+    if (idleClose) clearInterval(idleClose);
     if (realert) clearInterval(realert);
     if (nightly) clearInterval(nightly);
     app.ctx.io?.close();

@@ -59,6 +59,7 @@ function SiteCard({ site, canAdmin, onChange }: { site: SiteDTO; canAdmin: boole
     primaryColor: site.settings.primaryColor ?? "#0b5fff",
     theme: site.settings.theme ?? "light",
     assistantName: site.settings.assistantName ?? "Assistant",
+    autoCloseMinutes: site.settings.autoCloseMinutes ?? 5,
     position: site.settings.position ?? "right",
   });
 
@@ -113,6 +114,11 @@ function SiteCard({ site, canAdmin, onChange }: { site: SiteDTO; canAdmin: boole
       <h3>Chat appearance</h3>
       <label>Title<input value={look.title} maxLength={80} onChange={(e) => setLook({ ...look, title: e.target.value })} disabled={!canAdmin} /></label>
       <label>Greeting<input value={look.greeting} maxLength={500} onChange={(e) => setLook({ ...look, greeting: e.target.value })} disabled={!canAdmin} /></label>
+      <label>
+        End quiet chats after (minutes, 0 = never)
+        <input type="number" min={0} max={1440} value={look.autoCloseMinutes} onChange={(e) => setLook({ ...look, autoCloseMinutes: Math.max(0, Math.min(1440, Number(e.target.value) || 0)) })} disabled={!canAdmin} />
+        <span className="small muted">Only when the visitor has had a reply. A visitor still waiting for an answer is never cut off.</span>
+      </label>
       <label>AI assistant name<input value={look.assistantName} maxLength={40} onChange={(e) => setLook({ ...look, assistantName: e.target.value })} disabled={!canAdmin} /></label>
       <div className="row">
         <label>

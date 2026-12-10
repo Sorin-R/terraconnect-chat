@@ -44,6 +44,8 @@ export const siteSettingsSchema = z
     theme: z.enum(["light", "dark"]),
     /** Name shown on AI replies and used by the AI to introduce itself, e.g. "Pip". */
     assistantName: z.string().trim().max(40),
+    /** End the chat after this many minutes without activity (0 = never). Default 5. */
+    autoCloseMinutes: z.number().int().min(0).max(1440),
   })
   .partial();
 export type SiteSettings = z.infer<typeof siteSettingsSchema>;

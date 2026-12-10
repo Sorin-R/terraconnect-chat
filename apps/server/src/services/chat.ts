@@ -188,3 +188,35 @@ export async function markRead(sql: Sql, conversationId: string, readerSide: "ag
           returning id`;
   return rows.map((r) => r.id);
 }
+
+export const DEFAULT_AUTO_CLOSE_MINUTES = 5;
+export const AUTO_CLOSE_MESSAGE = "This chat ended because there was no activity for a few minutes.";
+
+/**
+ * Ends quiet chats: no message for the site's autoCloseMinutes (default 5), and the last message was not the
+ * visitor's (a visitor still waiting for an answer is never cut off). Returns the ids closed.
+ */
+export async function closeIdleConversations(io: IOServer | undefined, sql: Sql): Promise<string[]> {
+  const rows = await sql<{ id: string; workspace_id: string }[]>`
+    with idle as (
+      select c.id, s.workspace_id, coalesce(c.last_message_at, c.created_at) as lm
+      from conversations c join sites s on s.id = c.site_id
+      where c.status in ('ai', 'human')
+        and coalesce((s.settings->>'autoCloseMinutes')::int, ${DEFAULT_AUTO_CLOSE_MINUTES}) > 0
+        and coalesce(c.last_message_at, c.created_at)
+          < now() - make_interval(mins => coalesce((s.settings->>'autoCloseMinutes')::int, ${DEFAULT_AUTO_CLOSE_MINUTES}))
+        and (select m.sender_type from messages m where m.conversation_id = c.id order by m.created_at desc limit 1) in ('ai', 'agent')
+      limit 200
+    )
+    update conversations c set status = 'closed', closed_by = 'system'
+    from idle where c.id = idle.id and c.status in ('ai', 'human')
+      and coalesce(c.last_message_at, c.created_at) = idle.lm -- a message that just arrived keeps it open
+    returning c.id, idle.workspace_id`;
+  for (const r of rows) {
+    const { message } = await createMessage(sql, { conversationId: r.id, senderType: "system", body: AUTO_CLOSE_MESSAGE });
+    const conversation = (await getConversation(sql, r.id))!;
+    broadcastMessage(io, r.workspace_id, conversation, message);
+    broadcastConversation(io, r.workspace_id, conversation);
+  }
+  return rows.map((r) => r.id);
+}
