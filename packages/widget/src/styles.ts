@@ -1,5 +1,7 @@
 export interface Palette {
   primary: string;
+  /** The brand colour as text on the panel: darkened (light theme) until it reads at 4.5:1. */
+  link: string;
   onPrimary: string;
   panel: string;
   msgs: string;
@@ -24,12 +26,33 @@ export function contrastText(hex: string): string {
   return lum > 0.4 ? "#050517" : "#ffffff";
 }
 
+const lin = (v: number) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+const rgb = (hex: string) => {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255] as const;
+};
+const relLum = ([r, g, b]: readonly number[]) => 0.2126 * lin(r!) + 0.7152 * lin(g!) + 0.0722 * lin(b!);
+const ratio = (a: readonly number[], b: readonly number[]) => {
+  const [x, y] = [relLum(a), relLum(b)].sort((m, n) => n - m);
+  return (x! + 0.05) / (y! + 0.05);
+};
+
+/** Darkens (or lightens) a colour step by step until it reads at 4.5:1 on the background. */
+export function readableOn(hex: string, bg: string): string {
+  let c = [...rgb(hex)];
+  const back = rgb(bg);
+  const toward = relLum(back) > 0.5 ? 0 : 255;
+  for (let i = 0; i < 20 && ratio(c, back) < 4.5; i++) c = c.map((v) => Math.round(v + (toward - v) * 0.12));
+  return `#${c.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+}
+
 export function palette(primary: string, theme: "light" | "dark"): Palette {
   const onPrimary = contrastText(primary);
+  const link = readableOn(primary, theme === "dark" ? "#020a22" : "#ffffff");
   return theme === "dark"
-    ? { primary, onPrimary, panel: "#020a22", msgs: "#050517", them: "#101b4a", themText: "#fbfaff", text: "#fbfaff", muted: "#cbd2df",
+    ? { primary, link, onPrimary, panel: "#020a22", msgs: "#050517", them: "#101b4a", themText: "#fbfaff", text: "#fbfaff", muted: "#cbd2df",
         border: "rgba(118,120,237,.45)", head: "#101b4a", headText: "#fbfaff", input: "#050517" }
-    : { primary, onPrimary, panel: "#ffffff", msgs: "#f5f6f8", them: "#ffffff", themText: "#1a1f2b", text: "#1a1f2b", muted: "#6b7280",
+    : { primary, link, onPrimary, panel: "#ffffff", msgs: "#f5f6f8", them: "#ffffff", themText: "#1a1f2b", text: "#1a1f2b", muted: "#6b7280",
         border: "#e5e7eb", head: primary, headText: onPrimary, input: "#ffffff" };
 }
 
@@ -86,7 +109,7 @@ button { font: inherit; }
 .rate[hidden], .rated[hidden] { display: none; }
 .rate-btn { background: transparent; border: 1px solid ${p.border}; border-radius: 999px; padding: 4px 10px; font-size: 16px; cursor: pointer; line-height: 1.2; }
 .rate-btn:hover { border-color: ${p.primary}; }
-.human { font-size: 12px; border: none; color: ${p.primary}; cursor: pointer; padding: 6px 14px 8px; text-align: left; background: ${p.panel}; }
+.human { font-size: 12px; border: none; color: ${p.link}; cursor: pointer; padding: 6px 14px 8px; text-align: left; background: ${p.panel}; }
 .note { font-size: 10px; color: ${p.muted}; text-align: center; padding: 0 0 8px; background: ${p.panel}; }
 [hidden] { display: none !important; }
 `;

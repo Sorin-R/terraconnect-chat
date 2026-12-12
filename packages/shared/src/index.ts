@@ -41,7 +41,8 @@ export const siteSettingsSchema = z
     position: z.enum(["right", "left"]),
     title: z.string().max(80),
     /** "dark" suits dark websites (dark panel, light text); "light" is the default. */
-    theme: z.enum(["light", "dark"]),
+    /** "auto" follows the website's own light/dark mode (data-theme, a dark/light class, its background, then the OS). */
+    theme: z.enum(["light", "dark", "auto"]),
     /** Name shown on AI replies and used by the AI to introduce itself, e.g. "Pip". */
     assistantName: z.string().trim().max(40),
     /** End the chat after this many minutes without activity (0 = never). Default 5. */

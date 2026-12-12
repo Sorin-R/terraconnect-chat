@@ -127,9 +127,10 @@ function SiteCard({ site, canAdmin, onChange }: { site: SiteDTO; canAdmin: boole
         </label>
         <label>
           Theme
-          <select value={look.theme} onChange={(e) => setLook({ ...look, theme: e.target.value as "light" | "dark" })} disabled={!canAdmin}>
+          <select value={look.theme} onChange={(e) => setLook({ ...look, theme: e.target.value as "light" | "dark" | "auto" })} disabled={!canAdmin}>
             <option value="light">Light</option>
             <option value="dark">Dark (for dark websites)</option>
+            <option value="auto">Match website (follows its light/dark switch)</option>
           </select>
         </label>
         <label>
