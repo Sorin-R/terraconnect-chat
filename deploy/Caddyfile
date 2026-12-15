@@ -3,6 +3,12 @@
 
 	# Admin console (single-page app)
 	handle /app* {
+		# Hashed bundles never change, so cache them; everything else (index.html) is checked on each visit,
+		# so a console update shows up without a hard refresh.
+		@assets path /app/assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@pages not path /app/assets/*
+		header @pages Cache-Control "no-cache"
 		root * /srv
 		try_files {path} /app/index.html
 		file_server
