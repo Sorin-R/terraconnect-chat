@@ -93,6 +93,15 @@ button { font: inherit; }
 .b.them { background: ${p.them}; align-self: flex-start; border-bottom-left-radius: 4px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
 .b.me { background: ${p.primary}; color: ${p.onPrimary}; align-self: flex-end; border-bottom-right-radius: 4px; }
 .b.sys { align-self: center; background: transparent; color: ${p.muted}; font-size: 12px; text-align: center; }
+.card { align-self: stretch; background: ${p.them}; color: ${p.themText}; border: 1px solid ${p.border}; border-radius: 12px; padding: 12px; font-size: 13px; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.card h4 { margin: 0 0 8px; font-size: 14px; }
+.card dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; }
+.card dt { color: ${p.muted}; }
+.card dd { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.card .actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.card .small { font-size: 11px; color: ${p.muted}; margin-top: 8px; }
+.card .state { margin-top: 10px; font-weight: 600; }
+.card.closed { opacity: .65; }
 .who { font-size: 11px; color: ${p.muted}; margin: 2px 4px; }
 .meta { font-size: 10px; opacity: .7; margin-top: 3px; text-align: right; }
 .typing { align-self: flex-start; font-size: 12px; color: ${p.muted}; padding: 2px 14px; background: ${p.msgs}; }

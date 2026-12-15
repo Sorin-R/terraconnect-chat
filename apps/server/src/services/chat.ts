@@ -1,5 +1,5 @@
 import type { Server as IOServer } from "socket.io";
-import { EVENTS, type ConversationDTO, type ConversationStatus, type MessageDTO, type SenderType } from "@tc/shared";
+import { EVENTS, type ConversationDTO, type ConversationStatus, type MessageDTO, type MessageMeta, type SenderType } from "@tc/shared";
 import type { Sql } from "../db/index.js";
 
 export const rooms = {
@@ -19,6 +19,7 @@ interface MessageRow {
   client_id: string | null;
   read_at: Date | null;
   created_at: Date;
+  meta?: MessageMeta | null;
 }
 
 export function toMessageDTO(r: MessageRow): MessageDTO {
@@ -31,6 +32,7 @@ export function toMessageDTO(r: MessageRow): MessageDTO {
     clientId: r.client_id,
     createdAt: r.created_at.toISOString(),
     readAt: r.read_at ? r.read_at.toISOString() : null,
+    ...(r.meta ? { meta: r.meta } : {}),
   };
 }
 
@@ -111,13 +113,14 @@ export async function openConversationForVisitor(sql: Sql, siteId: string, visit
 
 export async function createMessage(
   sql: Sql,
-  input: { conversationId: string; senderType: SenderType; senderUserId?: string | null; body: string; clientId?: string | null },
+  input: { conversationId: string; senderType: SenderType; senderUserId?: string | null; body: string; clientId?: string | null; meta?: MessageMeta | null },
 ): Promise<{ message: MessageDTO; created: boolean }> {
   const clientId = input.clientId ?? null;
   return sql.begin(async (tx) => {
     const inserted = await tx<MessageRow[]>`
-      insert into messages (conversation_id, sender_type, sender_user_id, body, client_id)
-      values (${input.conversationId}, ${input.senderType}, ${input.senderUserId ?? null}, ${input.body}, ${clientId})
+      insert into messages (conversation_id, sender_type, sender_user_id, body, client_id, meta)
+      values (${input.conversationId}, ${input.senderType}, ${input.senderUserId ?? null}, ${input.body}, ${clientId},
+        ${input.meta ? tx.json(input.meta as never) : null})
       on conflict do nothing
       returning *`;
     if (inserted[0]) {

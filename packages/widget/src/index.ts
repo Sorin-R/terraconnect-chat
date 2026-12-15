@@ -8,13 +8,22 @@ interface Msg {
   body: string;
   createdAt: string;
   readAt: string | null;
+  meta?: FormCard | null;
+}
+interface FormCard {
+  kind: "form";
+  submissionId: string;
+  formName: string;
+  status: "draft" | "queued" | "sent" | "failed" | "cancelled";
+  rows: { label: string; value: string }[];
+  visitorCopy: boolean;
 }
 interface Config {
   name: string;
   settings: { primaryColor?: string; greeting?: string; position?: "left" | "right"; title?: string; theme?: "light" | "dark" | "auto"; assistantName?: string };
 }
 
-const EV = { send: "message:send", new: "message:new", read: "message:read", typing: "typing", delta: "ai:delta", done: "ai:done", human: "human:request", end: "conversation:end", updated: "conversation:updated" };
+const EV = { send: "message:send", new: "message:new", read: "message:read", typing: "typing", delta: "ai:delta", done: "ai:done", human: "human:request", end: "conversation:end", updated: "conversation:updated", form: "form:status" };
 const ICON_CHAT = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 3C6.5 3 2 6.9 2 11.6c0 2.6 1.4 4.9 3.6 6.5L5 22l4.2-2.3c.9.2 1.8.3 2.8.3 5.5 0 10-3.9 10-8.6S17.5 3 12 3z"/></svg>`;
 const ICON_MORE = `<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
 const ICON_MIN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 9l6 6 6-6"/></svg>`;
@@ -198,6 +207,13 @@ class TerraconnectChat {
       if (message.senderType !== "visitor") {
         if (this.open) this.markRead();
         else this.bump();
+      }
+    });
+    this.socket.on(EV.form, (d: { messageId: string; status: FormCard["status"] }) => {
+      const msg = this.messages.find((m) => m.id === d.messageId);
+      if (msg?.meta) {
+        msg.meta.status = d.status;
+        this.render();
       }
     });
     this.socket.on(EV.typing, (d: { isTyping: boolean; from: string }) => {
@@ -402,6 +418,11 @@ class TerraconnectChat {
     m.appendChild(this.bubble("them", formatMessage(greeting)));
     let lastWho = "";
     for (const msg of this.messages) {
+      if (msg.meta?.kind === "form") {
+        m.appendChild(this.formCard(msg, msg.meta));
+        lastWho = "";
+        continue;
+      }
       if (msg.senderType === "system") {
         const text = msg.body === "The visitor ended the chat." ? "You ended the chat." : msg.body;
         m.appendChild(this.bubble("sys", formatMessage(text)));
@@ -428,6 +449,62 @@ class TerraconnectChat {
     this.els.human.hidden = this.isEnded || this.els.human.hidden;
     this.els.ended.classList.toggle("open", this.isEnded);
     this.scroll();
+  }
+
+  /** The summary of a request the assistant prepared. Nothing is sent until the visitor presses Send request. */
+  private formCard(msg: Msg, card: FormCard): HTMLElement {
+    const el = document.createElement("div");
+    el.className = `card${card.status === "cancelled" ? " closed" : ""}`;
+    const h = document.createElement("h4");
+    h.textContent = `Your ${card.formName.toLowerCase()}`;
+    const dl = document.createElement("dl");
+    for (const r of card.rows) {
+      const dt = document.createElement("dt");
+      dt.textContent = r.label;
+      const dd = document.createElement("dd");
+      dd.textContent = r.value;
+      dl.append(dt, dd);
+    }
+    el.append(h, dl);
+    if (card.status === "draft" && !this.isEnded) {
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      const send = document.createElement("button");
+      send.className = "btn";
+      send.textContent = "Send request";
+      const edit = document.createElement("button");
+      edit.className = "btn ghost";
+      edit.textContent = "Edit";
+      const act = async (what: "send" | "edit") => {
+        send.disabled = edit.disabled = true;
+        send.textContent = what === "send" ? "Sending…" : send.textContent;
+        try {
+          const res = await this.api<{ status: FormCard["status"]; message?: Msg }>(`/forms/${card.submissionId}/${what}`, {});
+          card.status = res.status;
+          if (res.message && !this.messages.some((x) => x.id === res.message!.id)) this.messages.push(res.message);
+        } catch {
+          this.system("That didn't go through. Please try again.");
+          send.disabled = edit.disabled = false;
+          send.textContent = "Send request";
+          return;
+        }
+        this.render();
+      };
+      send.addEventListener("click", () => act("send"));
+      edit.addEventListener("click", () => act("edit"));
+      actions.append(send, edit);
+      const small = document.createElement("div");
+      small.className = "small";
+      small.textContent = `Pressing Send request emails these details to our team${card.visitorCopy ? ", with a copy to you" : ""}.`;
+      el.append(actions, small);
+    } else {
+      const state = document.createElement("div");
+      state.className = "state";
+      state.textContent = card.status === "cancelled" ? "Not sent" : card.status === "draft" ? "Not sent" : "✓ Sent";
+      el.append(state);
+    }
+    void msg;
+    return el;
   }
 
   private scroll() {

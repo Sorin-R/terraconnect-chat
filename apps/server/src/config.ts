@@ -22,6 +22,8 @@ const envSchema = z.object({
     .default("false")
     .transform((v) => v === "true"),
   PUBLIC_URL: z.string().default("http://localhost:4000"),
+  /** EmailJS REST API base, for forms the AI sends (tests point this at a mock). */
+  EMAILJS_API_URL: z.string().url().default("https://api.emailjs.com"),
   /** Path to the built widget.js served at /widget.js. */
   WIDGET_FILE: z.string().optional(),
   /** Optional Expo access token (only needed if "enhanced push security" is on in the Expo account). */

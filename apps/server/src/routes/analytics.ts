@@ -152,8 +152,15 @@ async function kpis(sql: Sql, s: Scope, from: string, to: string) {
   const [l] = await sql`
     select count(*)::int as leads from leads l join sites s on s.id = l.site_id
     where s.workspace_id = ${s.workspaceId} ${siteFilter("l.site_id")} and l.created_at >= ${start} and l.created_at < ${end}`;
+  const [f] = await sql`
+    select count(*)::int as form_requests,
+      count(*) filter (where f.status = 'failed')::int as form_failed,
+      count(*) filter (where f.status = 'queued')::int as form_waiting
+    from form_submissions f join sites s on s.id = f.site_id
+    where s.workspace_id = ${s.workspaceId} ${siteFilter("f.site_id")} and f.status in ('queued', 'sent', 'failed')
+      and f.confirmed_at >= ${start} and f.confirmed_at < ${end}`;
   const out: Record<string, number | null> = {};
-  for (const [key, v] of Object.entries({ ...k, ...t, ...w, ...u, ...l })) out[key] = num(v);
+  for (const [key, v] of Object.entries({ ...k, ...t, ...w, ...u, ...l, ...f })) out[key] = num(v);
   return out;
 }
 

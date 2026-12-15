@@ -5,6 +5,7 @@ import { bearer } from "../lib/access.js";
 import { originAllowed } from "../lib/origin.js";
 import { forbidden, notFound, unauthorized } from "../lib/errors.js";
 import { scheduleAiTurn } from "../ai/engine.js";
+import { cancelSubmission, confirmSubmission } from "../services/forms.js";
 import {
   broadcastMessage,
   createMessage,
@@ -163,6 +164,37 @@ export async function widgetRoutes(app: FastifyInstance) {
       const visitorId = await visitorFromToken(req, site);
       const body = sendSchema.parse(req.body);
       return visitorSend(app, site.id, site.workspace_id, visitorId, body.body, body.clientId);
+    },
+  );
+
+  /** The visitor pressed "Send request" on a form summary card. Only that visitor can send it. */
+  app.post<{ Params: { siteKey: string; id: string } }>(
+    "/widget/:siteKey/forms/:id/send",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const site = await loadSite(req, req.params.siteKey);
+      cors(req, reply);
+      const visitorId = await visitorFromToken(req, site);
+      if (!z.string().uuid().safeParse(req.params.id).success) throw notFound("Request not found");
+      return confirmSubmission(app, site, visitorId, req.params.id);
+    },
+  );
+
+  /** The visitor pressed "Edit": the card closes and the assistant asks what to change. */
+  app.post<{ Params: { siteKey: string; id: string } }>(
+    "/widget/:siteKey/forms/:id/edit",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const site = await loadSite(req, req.params.siteKey);
+      cors(req, reply);
+      const visitorId = await visitorFromToken(req, site);
+      if (!z.string().uuid().safeParse(req.params.id).success) throw notFound("Request not found");
+      const res = await cancelSubmission(app, site, visitorId, req.params.id);
+      if (res.status === "cancelled" && res.conversationId) {
+        const sent = await visitorSend(app, site.id, site.workspace_id, visitorId, "I'd like to change something in my request.");
+        return { status: res.status, message: sent.message };
+      }
+      return { status: res.status };
     },
   );
 

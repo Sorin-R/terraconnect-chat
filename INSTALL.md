@@ -126,7 +126,12 @@ The AI is off until you add a key. Open **AI assistant** in the console:
 2. **AI settings**: choose the website, turn the AI on, and pick the model. Optionally choose an embedding model (e.g. OpenAI `text-embedding-3-small`) for smarter knowledge search, and set a monthly token budget.
 3. **Knowledge**: teach it about your business. The fastest way is your **sitemap** (`https://yourcompany.com/sitemap.xml`), which reads your whole site. You can also add single pages, text, and question-and-answer pairs (opening hours, prices, policies).
 4. **Skill**: the rules for how the assistant talks and when it hands a chat to a person. The default works well; edit it to add your tone, what not to promise, and when to call a human.
-5. **Test chat**: try it before visitors do.
+5. **Forms** (optional): let the assistant fill in a form with the visitor, such as a quote request. Select **Add a quote request form** for a ready-made one and change the questions to match yours. The assistant asks the questions in the chat, then shows the visitor a summary with **Send request** and **Edit** buttons. Nothing is sent until the visitor presses Send request. Requests are listed under Forms and you get a phone notification.
+   - To receive them by email, choose **Email, through EmailJS** and enter your EmailJS service ID, template ID and public key (the same ones your website form uses, so the email looks the same). In EmailJS, under **Account > Security**, switch on **Allow EmailJS API for non-browser applications**, then paste your **Private Key**. Select **Send a test email** to check it.
+   - Chat requests are easy to spot: the subject starts with `[Chat]`, the form type says "(via chat)", and the message ends with a link to the conversation.
+   - For a copy to the visitor, create a second EmailJS template whose **To Email** is `{{to_email}}` and enter its ID. The assistant then asks visitors whether they'd like a copy.
+   - If an email fails, the request is kept and tried again for about an hour; you can also press **Send now**.
+6. **Test chat**: try it before visitors do.
 
 **Analytics** (in the console menu) shows chats per day, how many the AI handled alone, handovers and why, first reply times, missed chats, ratings, leads, busiest hours, top topics, and the questions the AI couldn't answer. After each chat ends, the AI reads it once to note its topic, intent, outcome, mood and buying readiness ("chat insights"). This uses a few hundred tokens per chat, and you can switch it off in **AI settings**. Mention in your website's privacy notice that chats may be analysed by your AI provider.
 

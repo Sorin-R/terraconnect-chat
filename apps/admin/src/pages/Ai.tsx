@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { SiteDTO } from "@tc/shared";
 import { api, apiUpload } from "../api";
+import { FormsTab } from "./Forms";
 
 interface Preset {
   kind: string;
@@ -43,7 +44,7 @@ interface Source {
   answer: string | null;
 }
 
-const TABS = ["Providers", "AI settings", "Skill", "Knowledge", "Test chat", "Leads & usage"] as const;
+const TABS = ["Providers", "AI settings", "Skill", "Knowledge", "Forms", "Test chat", "Leads & usage"] as const;
 
 export function AiPage({ workspaceId }: { workspaceId: string }) {
   const [sites, setSites] = useState<SiteDTO[]>([]);
@@ -85,6 +86,7 @@ export function AiPage({ workspaceId }: { workspaceId: string }) {
       {siteId && tab === "AI settings" && <SettingsTab key={siteId} siteId={siteId} providers={providers} presets={presets} />}
       {siteId && tab === "Skill" && <SkillTab key={siteId} siteId={siteId} />}
       {siteId && tab === "Knowledge" && <KnowledgeTab key={siteId} siteId={siteId} />}
+      {siteId && tab === "Forms" && <FormsTab key={siteId} siteId={siteId} />}
       {siteId && tab === "Test chat" && <TestTab key={siteId} siteId={siteId} />}
       {siteId && tab === "Leads & usage" && <LeadsTab key={siteId} siteId={siteId} />}
     </section>
@@ -423,13 +425,14 @@ function TestTab({ siteId }: { siteId: string }) {
     setDraft("");
     setBusy(true);
     try {
-      const r = await api<{ reply: string; handoff: { reason: string } | null; lead: unknown; hits: { title: string }[] }>(`/sites/${siteId}/test-chat`, { method: "POST", body: { messages: next } });
+      const r = await api<{ reply: string; handoff: { reason: string } | null; lead: unknown; form: { name: string; data: Record<string, string> } | null; hits: { title: string }[] }>(`/sites/${siteId}/test-chat`, { method: "POST", body: { messages: next } });
       setMessages([...next, { role: "assistant", content: r.reply || "(no text)" }]);
       setInfo(
         [
           `Knowledge used: ${r.hits.map((h) => h.title).join(", ") || "none"}`,
           r.handoff ? `Would hand off to a person: ${r.handoff.reason}` : "",
           r.lead ? `Would save a lead: ${JSON.stringify(r.lead)}` : "",
+          r.form ? `Would show a ${r.form.name} card for the visitor to send: ${JSON.stringify(r.form.data)}` : "",
         ].filter(Boolean).join(" · "),
       );
     } catch (err) {

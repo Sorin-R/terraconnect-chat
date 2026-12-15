@@ -256,7 +256,7 @@ function Dashboard({ d, loading }: { d: Analytics; loading: boolean }) {
         <Kpi
           label="Leads"
           value={fmtN(k.leads)}
-          sub={`${fmtPct(pct(k.lead_conversations, total))} of chats · ${fmtN(k.hot)} hot`}
+          sub={`${fmtPct(pct(k.lead_conversations, total))} of chats · ${fmtN(k.hot)} hot · ${fmtN(k.form_requests)} requests sent`}
           delta={change(k.leads, p.leads)}
         />
       </div>
@@ -266,13 +266,14 @@ function Dashboard({ d, loading }: { d: Analytics; loading: boolean }) {
           <DailyChart days={d.daily} />
         </Panel>
 
-        <Panel title="From page view to lead" sub="Pages where the chat loaded, then opened, started and turned into a lead">
+        <Panel title="From page view to lead" sub="Pages where the chat loaded, then opened, started, turned into a lead and sent a request (e.g. a quote)">
           <Funnel
             steps={[
               ["Chat shown", k.widget_loads ?? 0],
               ["Chat opened", k.widget_opens ?? 0],
               ["Chat started", total],
               ["Lead", k.lead_conversations ?? 0],
+              ["Request sent", k.form_requests ?? 0],
             ]}
           />
         </Panel>

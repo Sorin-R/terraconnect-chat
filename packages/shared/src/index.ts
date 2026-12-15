@@ -118,7 +118,22 @@ export interface MessageDTO {
   createdAt: string;
   readAt: string | null;
   clientId?: string | null;
+  /** Special messages, e.g. the form summary card the visitor confirms. */
+  meta?: MessageMeta | null;
 }
+
+export type FormCardStatus = "draft" | "queued" | "sent" | "failed" | "cancelled";
+
+/** A summary card under an AI reply: the visitor checks the answers and presses Send request or Edit. */
+export interface FormCardMeta {
+  kind: "form";
+  submissionId: string;
+  formName: string;
+  status: FormCardStatus;
+  rows: { label: string; value: string }[];
+  visitorCopy: boolean;
+}
+export type MessageMeta = FormCardMeta;
 
 export interface ConversationDTO {
   id: string;
@@ -163,3 +178,123 @@ export interface SiteDTO {
   settings: SiteSettings;
   createdAt: string;
 }
+
+// ---------- Forms the AI fills in with the visitor (e.g. "Quote request") ----------
+
+export const FORM_FIELD_TYPES = ["text", "email", "phone", "longtext", "choice"] as const;
+
+export const formFieldSchema = z.object({
+  /** Name sent to EmailJS, e.g. "firstName". Letters, digits and _ only. */
+  key: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/, "Use letters, digits and _ only"),
+  label: z.string().trim().min(1).max(80),
+  type: z.enum(FORM_FIELD_TYPES),
+  required: z.boolean().default(false),
+  options: z.array(z.object({ value: z.string().trim().min(1).max(60), label: z.string().trim().min(1).max(80) })).max(30).default([]),
+});
+export type FormField = z.infer<typeof formFieldSchema>;
+
+export const siteFormSchema = z.object({
+  name: z.string().trim().min(1).max(60),
+  enabled: z.boolean().default(true),
+  instructions: z.string().trim().max(1000).default(""),
+  fields: z.array(formFieldSchema).min(1).max(25),
+  delivery: z.enum(["emailjs", "none"]).default("none"),
+  emailjs: z
+    .object({
+      serviceId: z.string().trim().max(60).default(""),
+      templateId: z.string().trim().max(60).default(""),
+      publicKey: z.string().trim().max(60).default(""),
+      /** Optional second template that emails the visitor a copy (its "To Email" must be {{to_email}}). */
+      copyTemplateId: z.string().trim().max(60).default(""),
+    })
+    .default({ serviceId: "", templateId: "", publicKey: "", copyTemplateId: "" }),
+  /** New EmailJS private key; leave out to keep the saved one, "" to remove it. */
+  emailjsPrivateKey: z.string().trim().max(200).optional(),
+  formType: z.string().trim().min(1).max(80).default("Request (via chat)"),
+});
+export type SiteFormInput = z.infer<typeof siteFormSchema>;
+
+export interface SiteFormDTO extends Omit<SiteFormInput, "emailjsPrivateKey"> {
+  id: string;
+  siteId: string;
+  privateKeyLast4: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FormSubmissionDTO {
+  id: string;
+  formId: string | null;
+  formName: string;
+  siteId: string;
+  conversationId: string | null;
+  data: Record<string, string>;
+  visitorCopy: boolean;
+  status: FormCardStatus;
+  attempts: number;
+  lastError: string | null;
+  pageUrl: string | null;
+  createdAt: string;
+  sentAt: string | null;
+}
+
+/** The fields of terraconnect.co.uk's Get a Quote form, as a starting point for a "Quote request" form. */
+export const QUOTE_FORM_PRESET: SiteFormInput = {
+  name: "Quote request",
+  enabled: true,
+  instructions:
+    "Offer this when the visitor asks for a quote, a price for their project, or wants to start a project. Ask for the project details, then name and email; the rest only if the visitor is happy to share.",
+  fields: [
+    { key: "firstName", label: "First name", type: "text", required: true, options: [] },
+    { key: "lastName", label: "Last name", type: "text", required: true, options: [] },
+    { key: "email", label: "Email", type: "email", required: true, options: [] },
+    { key: "phone", label: "Phone", type: "phone", required: false, options: [] },
+    { key: "company", label: "Company", type: "text", required: false, options: [] },
+    {
+      key: "service",
+      label: "Service needed",
+      type: "choice",
+      required: false,
+      options: [
+        { value: "ai-chatbots", label: "AI chatbots" },
+        { value: "web-development", label: "Web development" },
+        { value: "app-development", label: "App development" },
+        { value: "backend-systems", label: "Backend systems" },
+        { value: "ai-integration", label: "AI integration" },
+        { value: "consultation", label: "Consultation" },
+        { value: "other", label: "Other" },
+      ],
+    },
+    {
+      key: "budget",
+      label: "Budget",
+      type: "choice",
+      required: false,
+      options: [
+        { value: "under-5k", label: "Under £5k" },
+        { value: "5k-15k", label: "£5k to £15k" },
+        { value: "15k-40k", label: "£15k to £40k" },
+        { value: "40k-100k", label: "£40k to £100k" },
+        { value: "over-100k", label: "Over £100k" },
+      ],
+    },
+    {
+      key: "timeline",
+      label: "Timeline",
+      type: "choice",
+      required: false,
+      options: [
+        { value: "asap", label: "As soon as possible" },
+        { value: "1-month", label: "Within 1 month" },
+        { value: "2-3-months", label: "2 to 3 months" },
+        { value: "3-6-months", label: "3 to 6 months" },
+        { value: "6-months-plus", label: "6 months or more" },
+        { value: "flexible", label: "Flexible" },
+      ],
+    },
+    { key: "message", label: "Project details", type: "longtext", required: true, options: [] },
+  ],
+  delivery: "none",
+  emailjs: { serviceId: "", templateId: "", publicKey: "", copyTemplateId: "" },
+  formType: "Quote request (via chat)",
+};

@@ -1,5 +1,7 @@
 import { runInsightsSweep } from "./ai/insights.js";
 import { closeIdleConversations } from "./services/chat.js";
+import { deliverQueued } from "./services/forms.js";
+import { formRoutes } from "./routes/forms.js";
 import { readFile } from "node:fs/promises";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
@@ -91,6 +93,7 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
     await scope.register(deviceRoutes);
     await scope.register(backupRoutes);
     await scope.register(analyticsRoutes);
+    await scope.register(formRoutes);
   });
   await app.register(widgetRoutes);
 
@@ -136,9 +139,16 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
       ? null
       : setInterval(() => void closeIdleConversations(app.ctx.io, sql).catch((err) => app.log.warn({ err }, "idle close failed")), 30_000);
   idleClose?.unref();
+  // Retry form requests whose email didn't go out yet (EmailJS down, or key added later).
+  const formRetry =
+    config.NODE_ENV === "test"
+      ? null
+      : setInterval(() => void deliverQueued(app).catch((err) => app.log.warn({ err }, "form retry failed")), 2 * 60_000);
+  formRetry?.unref();
   app.addHook("onClose", async () => {
     if (insights) clearInterval(insights);
     if (idleClose) clearInterval(idleClose);
+    if (formRetry) clearInterval(formRetry);
     if (realert) clearInterval(realert);
     if (nightly) clearInterval(nightly);
     app.ctx.io?.close();

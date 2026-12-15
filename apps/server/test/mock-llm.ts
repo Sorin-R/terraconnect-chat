@@ -11,6 +11,9 @@ export interface MockLlm {
   openaiQueue: Scripted[];
   anthropicQueue: Scripted[];
   requests: { path: string; body: any }[];
+  /** EmailJS sends received, and how many upcoming sends should fail. */
+  emails: any[];
+  emailFailures: { count: number };
   close: () => Promise<void>;
 }
 
@@ -77,6 +80,17 @@ export async function startMockLlm(): Promise<MockLlm> {
     reply.header("content-type", "text/event-stream").send(sse(events));
   });
 
+  const emails: any[] = [];
+  const emailFailures = { count: 0 };
+  app.post("/api/v1.0/email/send", async (req, reply) => {
+    if (emailFailures.count > 0) {
+      emailFailures.count--;
+      return reply.code(503).send("Service unavailable");
+    }
+    emails.push(req.body);
+    return reply.type("text/plain").send("OK");
+  });
+
   app.post("/v1/embeddings", async (req) => {
     const body = req.body as { input: string[] };
     state.requests.push({ path: "embeddings", body });
@@ -107,6 +121,8 @@ export async function startMockLlm(): Promise<MockLlm> {
     get requests() {
       return state.requests;
     },
+    emails,
+    emailFailures,
     close: () => app.close(),
   } as MockLlm;
 }
