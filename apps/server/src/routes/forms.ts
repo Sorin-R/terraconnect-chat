@@ -3,7 +3,7 @@ import { siteFormSchema, type SiteFormInput } from "@tc/shared";
 import { z } from "zod";
 import { agentAuth, assertUuid, requireWorkspaceRole, siteWorkspace } from "../lib/access.js";
 import { badRequest, notFound } from "../lib/errors.js";
-import { deliver, templateParams, toFormDTO, toSubmissionDTO, type FormRow } from "../services/forms.js";
+import { deliver, emailJsSend, templateParams, toFormDTO, toSubmissionDTO, type FormRow } from "../services/forms.js";
 
 /** Console API for the forms the AI fills in with visitors, and the requests they sent. */
 export async function formRoutes(app: FastifyInstance) {
@@ -96,19 +96,17 @@ export async function formRoutes(app: FastifyInstance) {
       form,
       { publicUrl: config.PUBLIC_URL, assistantName: site?.name?.trim() || "the AI assistant", timeZone: config.TIMEZONE },
     );
-    const res = await fetch(`${config.EMAILJS_API_URL.replace(/\/$/, "")}/api/v1.0/email/send`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
+    try {
+      await emailJsSend(config.EMAILJS_API_URL, {
         service_id: e.serviceId,
         template_id: e.templateId,
         user_id: e.publicKey,
         accessToken: box.open(form.emailjs_private_key_enc),
         template_params: params,
-      }),
-      signal: AbortSignal.timeout(15_000),
-    }).catch((err: Error) => ({ ok: false, status: 0, text: async () => err.message }));
-    if (!res.ok) return { ok: false, error: `EmailJS said: ${(await res.text()).slice(0, 300)} (${res.status})` };
+      });
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
     return { ok: true };
   });
 

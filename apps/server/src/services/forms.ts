@@ -381,14 +381,20 @@ export function templateParams(
   };
 }
 
-async function emailJsSend(apiUrl: string, body: EmailJsRequest): Promise<void> {
+export async function emailJsSend(apiUrl: string, body: EmailJsRequest): Promise<void> {
   const res = await fetch(`${apiUrl.replace(/\/$/, "")}/api/v1.0/email/send`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   });
-  if (!res.ok) throw new Error(`EmailJS ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (!res.ok) throw new Error(emailJsError(res.status, await res.text()));
+}
+
+/** A short, readable error: EmailJS sends plain text, but a proxy in front of it may send a whole HTML page. */
+export function emailJsError(status: number, body: string): string {
+  const text = /^\s*<(!doctype|html)/i.test(body) ? "" : body.trim().slice(0, 200);
+  return `EmailJS ${status}${text ? `: ${text}` : status >= 500 ? ": EmailJS's server had a problem; try again in a few minutes" : ""}`;
 }
 
 /** Sends one confirmed request. Leaves it queued (to retry) on failure; gives up after MAX_ATTEMPTS. */

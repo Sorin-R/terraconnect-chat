@@ -62,3 +62,11 @@ describe("crawler safety", () => {
     await expect(safeFetchText("file:///etc/passwd")).rejects.toThrow("Only http");
   });
 });
+
+import { emailJsError } from "../src/services/forms.js";
+describe("emailJsError", () => {
+  it("hides HTML error pages and keeps EmailJS's own text", () => {
+    expect(emailJsError(502, "<!DOCTYPE html><html>...")).toBe("EmailJS 502: EmailJS's server had a problem; try again in a few minutes");
+    expect(emailJsError(400, "The Public Key is invalid")).toBe("EmailJS 400: The Public Key is invalid");
+  });
+});
