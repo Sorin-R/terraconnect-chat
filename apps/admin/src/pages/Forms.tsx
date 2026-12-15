@@ -186,7 +186,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
             <>
               <p className="small muted">
                 Use the same EmailJS service and template as your website form, so the email looks the same. In EmailJS, under Account, Security,
-                switch on "Allow EmailJS API for non-browser applications", then paste the Private Key here. It is stored encrypted and never shown again.
+                under API Settings choose Hybrid (keep "Require Private Key" ticked; not Server-side, which blocks website forms that send from the browser), then paste the Private Key from Account, General here. It is stored encrypted and never shown again.
               </p>
               <div className="grid2">
                 <label>Service ID<input value={editing.emailjs.serviceId} onChange={(e) => setEditing({ ...editing, emailjs: { ...editing.emailjs, serviceId: e.target.value } })} /></label>
