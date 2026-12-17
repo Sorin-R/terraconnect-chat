@@ -14,6 +14,8 @@ export interface MockLlm {
   /** EmailJS sends received, and how many upcoming sends should fail. */
   emails: any[];
   emailFailures: { count: number };
+  /** Terra Forms posts received; reject = answer 422 to the next ones; fail = answer 503. */
+  terra: { posts: { id: string; origin?: string; body: any }[]; reject: number; fail: number; seen: Set<string> };
   close: () => Promise<void>;
 }
 
@@ -91,6 +93,57 @@ export async function startMockLlm(): Promise<MockLlm> {
     return reply.type("text/plain").send("OK");
   });
 
+  const terra = { posts: [] as { id: string; origin?: string; body: any }[], reject: 0, fail: 0, seen: new Set<string>() };
+  const TERRA_KEY = "Bearer tf_0123456789abcdef0123456789abcdef";
+  app.get("/f/:id", async (req, reply) => {
+    if (req.headers.authorization !== TERRA_KEY) return reply.code(401).send({ error: "Valid form key required." });
+    const s = (description: string, extra: object = {}) => ({ type: "string", description, ...extra });
+    return {
+      name: "Website chat enquiry",
+      parameters: {
+        type: "object",
+        properties: {
+          submissionId: { type: "string", format: "uuid" },
+          answers: {
+            type: "object",
+            additionalProperties: false,
+            required: ["name", "email", "service", "details"],
+            properties: {
+              name: s("Full name", { maxLength: 500 }),
+              email: s("Email address", { format: "email", maxLength: 254 }),
+              phone: s("Phone number", { pattern: "^(?=(?:\\D*\\d){5})[+() .\\d-]{5,45}$" }),
+              service: { type: "string", description: "Service", enum: ["Website development", "AI integration", "Consultation", "Other"] },
+              budget: s("Budget", { maxLength: 500 }),
+              signed: { type: "string", const: "yes", description: "I agree" },
+              conversation: s("Conversation link", { format: "uri", maxLength: 500 }),
+              details: s("How can we help?", { maxLength: 12000 }),
+            },
+          },
+        },
+      },
+    };
+  });
+  app.post("/f/:id", async (req, reply) => {
+    if (req.headers.authorization !== TERRA_KEY) return reply.code(401).send({ error: "Valid form key required." });
+    if (terra.fail > 0) {
+      terra.fail--;
+      return reply.code(503).type("text/html").send("<!doctype html><html>down</html>");
+    }
+    if (terra.reject > 0) {
+      terra.reject--;
+      return reply.code(422).send({ error: "Email is required" });
+    }
+    const body = req.body as { submissionId: string };
+    // Like Terra Forms: the same submissionId is accepted again but stored once.
+    if (!terra.seen.has(body.submissionId)) {
+      terra.seen.add(body.submissionId);
+      terra.posts.push({ id: (req.params as { id: string }).id, origin: req.headers.origin, body });
+    } else if (terra.posts.find((p) => p.body.submissionId === body.submissionId && JSON.stringify(p.body) !== JSON.stringify(body))) {
+      return reply.code(409).send({ error: "Submission ID already used." });
+    }
+    return { received: true };
+  });
+
   app.post("/v1/embeddings", async (req) => {
     const body = req.body as { input: string[] };
     state.requests.push({ path: "embeddings", body });
@@ -123,6 +176,7 @@ export async function startMockLlm(): Promise<MockLlm> {
     },
     emails,
     emailFailures,
+    terra,
     close: () => app.close(),
   } as MockLlm;
 }

@@ -17,7 +17,10 @@ export interface FormRow {
   enabled: boolean;
   instructions: string;
   fields: FormField[];
-  delivery: "emailjs" | "none";
+  delivery: "emailjs" | "terraforms" | "none";
+  endpoint_url: string | null;
+  api_key_enc: string | null;
+  api_key_last4: string | null;
   emailjs: { serviceId?: string; templateId?: string; publicKey?: string; copyTemplateId?: string };
   emailjs_private_key_enc: string | null;
   emailjs_private_key_last4: string | null;
@@ -57,6 +60,7 @@ export function toFormDTO(r: FormRow): SiteFormDTO {
     instructions: r.instructions,
     fields: r.fields,
     delivery: r.delivery,
+    endpointUrl: r.endpoint_url ?? "",
     emailjs: {
       serviceId: r.emailjs.serviceId ?? "",
       templateId: r.emailjs.templateId ?? "",
@@ -65,6 +69,7 @@ export function toFormDTO(r: FormRow): SiteFormDTO {
     },
     formType: r.form_type,
     privateKeyLast4: r.emailjs_private_key_last4,
+    terraKeyLast4: r.api_key_last4,
     createdAt: r.created_at.toISOString(),
     updatedAt: r.updated_at.toISOString(),
   };
@@ -98,7 +103,7 @@ const canCopy = (f: FormRow) => f.delivery === "emailjs" && !!f.emailjs.copyTemp
 /** The tool the AI calls once it has the answers. One tool covers all of a site's forms. */
 export function formTool(forms: FormRow[]): ToolDef {
   const keys = new Map<string, FormField>();
-  for (const f of forms) for (const field of f.fields) if (!keys.has(field.key)) keys.set(field.key, field);
+  for (const f of forms) for (const field of f.fields) if (field.type !== "conversation" && !keys.has(field.key)) keys.set(field.key, field);
   const properties: Record<string, unknown> = {};
   for (const [key, field] of keys) {
     properties[key] = {
@@ -129,6 +134,7 @@ export function formsPrompt(forms: FormRow[]): string {
   if (!forms.length) return "";
   const parts = forms.map((f) => {
     const fields = f.fields
+      .filter((x) => x.type !== "conversation")
       .map((x) => {
         const opts = x.type === "choice" ? ` (choose from: ${x.options.map((o) => `${o.value} = ${o.label}`).join("; ")})` : "";
         return `  - ${x.key}: ${x.label}${x.required ? " [required]" : " [optional]"}${opts}`;
@@ -157,6 +163,7 @@ export function validateAnswers(form: FormRow, raw: unknown): { data: Record<str
   const data: Record<string, string> = {};
   const errors: string[] = [];
   for (const field of form.fields) {
+    if (field.type === "conversation") continue;
     const v = input[field.key];
     let value = typeof v === "string" ? v.trim() : typeof v === "number" ? String(v) : "";
     if (value) {
@@ -183,7 +190,7 @@ export function validateAnswers(form: FormRow, raw: unknown): { data: Record<str
 /** Label/value rows for the summary card and emails, in the form's order. */
 export function summaryRows(fields: FormField[], data: Record<string, string>): { label: string; value: string }[] {
   return fields
-    .filter((f) => data[f.key])
+    .filter((f) => f.type !== "conversation" && data[f.key])
     .map((f) => ({
       label: f.label,
       value: f.type === "choice" ? (f.options.find((o) => o.value === data[f.key])?.label ?? data[f.key]!) : data[f.key]!,
@@ -335,8 +342,107 @@ export async function cancelSubmission(app: FastifyInstance, site: { id: string;
 }
 
 function fullName(d: Record<string, string>): string {
-  return (d.name ?? `${d.firstName ?? ""} ${d.lastName ?? ""}`).trim();
+  return (d.name ?? `${d.firstName ?? d.first_name ?? ""} ${d.lastName ?? d.last_name ?? ""}`).trim();
 }
+
+/**
+ * The answers as Terra Forms takes them: only filled-in fields, choices as their labels (Terra Forms checks them
+ * against its own option labels), and the console link in a "conversation" field if the form has one.
+ * Terra Forms marks chat forms itself ("[Chat]" subject, Website Chat lead), so nothing else is added.
+ */
+export function terraAnswers(
+  sub: Pick<SubmissionRow, "data" | "conversation_id">,
+  form: Pick<FormRow, "fields">,
+  opts: { publicUrl: string },
+): Record<string, string> {
+  const answers: Record<string, string> = {};
+  for (const f of form.fields) {
+    if (f.type === "conversation") {
+      if (sub.conversation_id) answers[f.key] = conversationLink(opts.publicUrl, sub.conversation_id);
+      continue;
+    }
+    const v = sub.data[f.key];
+    if (!v) continue;
+    answers[f.key] = f.type === "choice" ? (f.options.find((o) => o.value === v)?.label ?? v) : v;
+  }
+  return answers;
+}
+
+const conversationLink = (publicUrl: string, id: string) => `${publicUrl.replace(/\/$/, "")}/app/inbox?c=${id}`;
+
+/** Reads a Terra Forms form's questions (its JSON Schema) and turns them into this form's fields. */
+export async function terraImport(url: string, key: string): Promise<{ name: string; fields: FormField[]; skipped: string[] }> {
+  const res = await fetch(url, { headers: { accept: "application/json", authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(15_000) });
+  const text = await res.text();
+  let body: any = {};
+  try {
+    body = JSON.parse(text);
+  } catch {
+    /* not JSON */
+  }
+  if (res.status === 401) throw new Error("Terra Forms didn't accept the key. Check that it belongs to this form.");
+  if (!res.ok) throw new Error(`Terra Forms ${res.status}${body.error ? `: ${body.error}` : ""}`);
+  return terraFieldsFromSchema(body);
+}
+
+export function terraFieldsFromSchema(body: any): { name: string; fields: FormField[]; skipped: string[] } {
+  const answers = body?.parameters?.properties?.answers;
+  if (!answers?.properties) throw new Error("This doesn't look like a Terra Forms chat form. Publish it as Private website chat API.");
+  const required = new Set<string>(answers.required ?? []);
+  const fields: FormField[] = [];
+  const skipped: string[] = [];
+  const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "option";
+  for (const [key, p] of Object.entries<any>(answers.properties)) {
+    const label = String(p.description ?? key).slice(0, 80);
+    const base = { key, label, required: required.has(key), options: [] as FormField["options"] };
+    if (Array.isArray(p.enum)) {
+      const used = new Set<string>();
+      const options = p.enum.map((o: string) => {
+        let v = slug(String(o));
+        while (used.has(v)) v = `${v}-x`.slice(0, 60);
+        used.add(v);
+        return { value: v, label: String(o).slice(0, 80) };
+      });
+      fields.push({ ...base, type: "choice", options });
+    } else if (p.type !== "string" || p.const !== undefined) {
+      skipped.push(label);
+    } else if (p.format === "email") fields.push({ ...base, type: "email" });
+    else if (p.format === "uri" || p.format === "url") {
+      if (key === "conversation" || /conversation|chat/i.test(label)) fields.push({ ...base, type: "conversation" });
+      else fields.push({ ...base, type: "text" });
+    } else if (typeof p.pattern === "string" && p.pattern.includes("\\d") && (p.maxLength ?? 45) <= 45) fields.push({ ...base, type: "phone" });
+    else if ((p.maxLength ?? 0) > 500) fields.push({ ...base, type: "longtext" });
+    else if (p.format) skipped.push(label);
+    else fields.push({ ...base, type: "text" });
+  }
+  return { name: String(body.name ?? ""), fields, skipped };
+}
+
+/** Refused for good (bad answers, or the id was used for other content): retrying won't help. */
+export class TerraRejected extends Error {}
+
+/** POSTs one request to a Terra Forms "Private website chat API" form. The submission id makes retries safe. */
+export async function terraSend(url: string, key: string, submissionId: string, answers: Record<string, string>): Promise<void> {
+  const res = await fetch(url, {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({ submissionId, answers }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const text = await res.text();
+  let body: { received?: boolean; error?: string } = {};
+  try {
+    body = JSON.parse(text);
+  } catch {
+    /* not JSON */
+  }
+  const detail = body.error ?? (/^\s*</.test(text) ? "" : text.trim().slice(0, 200));
+  if (res.status === 422 || (res.status === 409 && /submission id/i.test(detail))) throw new TerraRejected(`Terra Forms refused it (${res.status})${detail ? `: ${detail}` : ""}`);
+  if (res.status === 401 || res.status === 403) throw new Error(`Terra Forms didn't accept the key (${res.status}). Check the form address and key.`);
+  if (!res.ok || body.received !== true) throw new Error(`Terra Forms ${res.status}${detail ? `: ${detail}` : ""}`);
+}
+
 
 export interface EmailJsRequest {
   service_id: string;
@@ -363,8 +469,10 @@ export function templateParams(
   const summary = summaryRows(form.fields, d)
     .map((r) => `${r.label}: ${r.value}`)
     .join("\n");
+  const convKeys = Object.fromEntries(form.fields.filter((f) => f.type === "conversation").map((f) => [f.key, conversationUrl]));
   return {
     ...d,
+    ...convKeys,
     [longKey]: `${d[longKey] ?? summary}${footer}`,
     formType: form.form_type,
     subject,
@@ -407,26 +515,43 @@ export async function deliver(app: FastifyInstance, submissionId: string): Promi
     await sql`update form_submissions set status = 'sent', sent_at = now() where id = ${sub.id}`;
     return "sent";
   }
+  const [site] = await sql<{ name: string | null }[]>`select settings->>'assistantName' as name from sites where id = ${sub.site_id}`;
+  const assistantName = site?.name?.trim() || "the AI assistant";
+  const fail = async (err: Error, permanent = false) => {
+    const attempts = sub.attempts + 1;
+    const status: FormCardStatus = permanent || attempts >= MAX_ATTEMPTS ? "failed" : "queued";
+    await sql`update form_submissions set attempts = ${attempts}, last_error = ${err.message.slice(0, 300)}, status = ${status} where id = ${sub.id}`;
+    app.log.warn({ err, submissionId }, "form delivery failed");
+    return status;
+  };
+  if (form.delivery === "terraforms") {
+    if (!form.endpoint_url || !form.api_key_enc) {
+      await sql`update form_submissions set last_error = 'Terra Forms address or key is not set for this form yet' where id = ${sub.id}`;
+      return "queued";
+    }
+    try {
+      await terraSend(form.endpoint_url, box.open(form.api_key_enc), sub.id, terraAnswers(sub, form, { publicUrl: config.PUBLIC_URL }));
+    } catch (err) {
+      return fail(err as Error, err instanceof TerraRejected);
+    }
+    await sql`update form_submissions set status = 'sent', sent_at = now(), attempts = ${sub.attempts + 1}, last_error = null where id = ${sub.id}`;
+    return "sent";
+  }
   const e = form.emailjs;
   if (!e.serviceId || !e.templateId || !e.publicKey || !form.emailjs_private_key_enc) {
     await sql`update form_submissions set last_error = 'EmailJS is not fully set up for this form yet' where id = ${sub.id}`;
     return "queued";
   }
-  const [site] = await sql<{ name: string | null }[]>`select settings->>'assistantName' as name from sites where id = ${sub.site_id}`;
   const params = templateParams(sub, form, {
     publicUrl: config.PUBLIC_URL,
-    assistantName: site?.name?.trim() || "the AI assistant",
+    assistantName,
     timeZone: config.TIMEZONE,
   });
   const base = { service_id: e.serviceId, user_id: e.publicKey, accessToken: box.open(form.emailjs_private_key_enc) };
   try {
     await emailJsSend(config.EMAILJS_API_URL, { ...base, template_id: e.templateId, template_params: params });
   } catch (err) {
-    const attempts = sub.attempts + 1;
-    const status: FormCardStatus = attempts >= MAX_ATTEMPTS ? "failed" : "queued";
-    await sql`update form_submissions set attempts = ${attempts}, last_error = ${(err as Error).message.slice(0, 300)}, status = ${status} where id = ${sub.id}`;
-    app.log.warn({ err, submissionId }, "form email failed");
-    return status;
+    return fail(err as Error);
   }
   let note: string | null = null;
   if (sub.visitor_copy && e.copyTemplateId && sub.data.email) {

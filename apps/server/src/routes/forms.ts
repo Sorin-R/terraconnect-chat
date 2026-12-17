@@ -3,7 +3,8 @@ import { siteFormSchema, type SiteFormInput } from "@tc/shared";
 import { z } from "zod";
 import { agentAuth, assertUuid, requireWorkspaceRole, siteWorkspace } from "../lib/access.js";
 import { badRequest, notFound } from "../lib/errors.js";
-import { deliver, emailJsSend, templateParams, toFormDTO, toSubmissionDTO, type FormRow } from "../services/forms.js";
+import { randomUUID } from "node:crypto";
+import { deliver, emailJsSend, terraAnswers, terraImport, terraSend, templateParams, toFormDTO, toSubmissionDTO, type FormRow } from "../services/forms.js";
 
 /** Console API for the forms the AI fills in with visitors, and the requests they sent. */
 export async function formRoutes(app: FastifyInstance) {
@@ -32,6 +33,8 @@ export async function formRoutes(app: FastifyInstance) {
       keys.add(f.key);
       if (f.type === "choice" && !f.options.length) throw badRequest(`Add the choices for "${f.label}"`);
     }
+    if (body.delivery === "terraforms" && !body.endpointUrl) throw badRequest("Enter the Terra Forms address");
+    if (body.terraFormsKey && !/^tf_[A-Za-z0-9]{16,}$/.test(body.terraFormsKey)) throw badRequest("A Terra Forms key starts with tf_");
   }
 
   const keyColumns = (key: string | undefined) =>
@@ -48,9 +51,10 @@ export async function formRoutes(app: FastifyInstance) {
     const body = siteFormSchema.parse(req.body);
     check(body);
     const k = keyColumns(body.emailjsPrivateKey);
+    const t = keyColumns(body.terraFormsKey);
     const [row] = await sql<FormRow[]>`
-      insert into site_forms (site_id, name, enabled, instructions, fields, delivery, emailjs, emailjs_private_key_enc, emailjs_private_key_last4, form_type)
-      values (${req.params.id}, ${body.name}, ${body.enabled}, ${body.instructions}, ${sql.json(body.fields)}, ${body.delivery},
+      insert into site_forms (site_id, name, enabled, instructions, fields, delivery, endpoint_url, api_key_enc, api_key_last4, emailjs, emailjs_private_key_enc, emailjs_private_key_last4, form_type)
+      values (${req.params.id}, ${body.name}, ${body.enabled}, ${body.instructions}, ${sql.json(body.fields)}, ${body.delivery}, ${body.endpointUrl || null}, ${t.enc ?? null}, ${t.last4 ?? null},
         ${sql.json(body.emailjs)}, ${k.enc ?? null}, ${k.last4 ?? null}, ${body.formType})
       returning *`;
     await sql`insert into audit_log (workspace_id, user_id, action, data) values (${wid}, ${req.userId!}, 'form.created', ${sql.json({ formId: row!.id })})`;
@@ -63,11 +67,14 @@ export async function formRoutes(app: FastifyInstance) {
     const body = siteFormSchema.parse(req.body);
     check(body);
     const k = keyColumns(body.emailjsPrivateKey);
+    const t = keyColumns(body.terraFormsKey);
     const [row] = await sql<FormRow[]>`
       update site_forms set name = ${body.name}, enabled = ${body.enabled}, instructions = ${body.instructions},
-        fields = ${sql.json(body.fields)}, delivery = ${body.delivery}, emailjs = ${sql.json(body.emailjs)}, form_type = ${body.formType},
+        fields = ${sql.json(body.fields)}, delivery = ${body.delivery}, endpoint_url = ${body.endpointUrl || null}, emailjs = ${sql.json(body.emailjs)}, form_type = ${body.formType},
         emailjs_private_key_enc = ${"enc" in k ? k.enc! : form.emailjs_private_key_enc},
         emailjs_private_key_last4 = ${"last4" in k ? k.last4! : form.emailjs_private_key_last4},
+        api_key_enc = ${"enc" in t ? t.enc! : form.api_key_enc},
+        api_key_last4 = ${"last4" in t ? t.last4! : form.api_key_last4},
         updated_at = now()
       where id = ${form.id} returning *`;
     return toFormDTO(row!);
@@ -79,14 +86,49 @@ export async function formRoutes(app: FastifyInstance) {
     return reply.code(204).send();
   });
 
+  /** Reads the questions of a Terra Forms chat form, so the console can copy them. Uses the saved key unless a new one is given. */
+  app.post<{ Params: { id: string } }>("/sites/:id/forms/terra-import", async (req) => {
+    await siteAccess(req.params.id, req.userId!, "admin");
+    const body = z
+      .object({ endpointUrl: z.string().trim().url().startsWith("https://"), terraFormsKey: z.string().trim().max(200).optional(), formId: z.string().uuid().optional() })
+      .parse(req.body);
+    let key = body.terraFormsKey;
+    if (!key && body.formId) {
+      const [f] = await sql<{ api_key_enc: string | null }[]>`select api_key_enc from site_forms where id = ${body.formId} and site_id = ${req.params.id}`;
+      if (f?.api_key_enc) key = box.open(f.api_key_enc);
+    }
+    if (!key) throw badRequest("Paste the Terra Forms key first");
+    try {
+      return await terraImport(body.endpointUrl, key);
+    } catch (err) {
+      throw badRequest((err as Error).message);
+    }
+  });
+
   /** Sends a sample request marked TEST, so the owner can check the email arrives and looks right. */
   app.post<{ Params: { id: string } }>("/forms/:id/test", async (req) => {
     const form = await formAccess(req.params.id, req.userId!);
     const e = form.emailjs;
-    if (form.delivery !== "emailjs") throw badRequest("This form is only saved in the console; there is no email to test");
+    if (form.delivery === "none") throw badRequest("This form is only saved in the console; there is nothing to test");
+    if (form.delivery === "terraforms") {
+      if (!form.endpoint_url || !form.api_key_enc) throw badRequest("Enter the Terra Forms address and key first");
+      const data: Record<string, string> = {};
+      for (const f of form.fields) {
+        if (f.type === "conversation") continue;
+        data[f.key] = f.type === "email" ? "test@example.com" : f.type === "choice" ? f.options[0]!.value : f.type === "phone" ? "+44 20 0000 0000" : `TEST ${f.label}`;
+      }
+      const answers = terraAnswers({ data, conversation_id: null }, form, { publicUrl: config.PUBLIC_URL });
+      try {
+        await terraSend(form.endpoint_url, box.open(form.api_key_enc), randomUUID(), answers);
+      } catch (err) {
+        return { ok: false, error: (err as Error).message };
+      }
+      return { ok: true };
+    }
     if (!e.serviceId || !e.templateId || !e.publicKey || !form.emailjs_private_key_enc) throw badRequest("Fill in the EmailJS service, template, public key and private key first");
     const data: Record<string, string> = {};
     for (const f of form.fields) {
+      if (f.type === "conversation") continue;
       data[f.key] =
         f.type === "email" ? "test@example.com" : f.type === "choice" ? f.options[0]!.value : f.type === "phone" ? "+44 20 0000 0000" : `TEST ${f.label}`;
     }

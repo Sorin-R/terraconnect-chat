@@ -181,7 +181,8 @@ export interface SiteDTO {
 
 // ---------- Forms the AI fills in with the visitor (e.g. "Quote request") ----------
 
-export const FORM_FIELD_TYPES = ["text", "email", "phone", "longtext", "choice"] as const;
+/** "conversation" is never asked: the server fills it with a link to the chat in the console. */
+export const FORM_FIELD_TYPES = ["text", "email", "phone", "longtext", "choice", "conversation"] as const;
 
 export const formFieldSchema = z.object({
   /** Name sent to EmailJS, e.g. "firstName". Letters, digits and _ only. */
@@ -198,7 +199,10 @@ export const siteFormSchema = z.object({
   enabled: z.boolean().default(true),
   instructions: z.string().trim().max(1000).default(""),
   fields: z.array(formFieldSchema).min(1).max(25),
-  delivery: z.enum(["emailjs", "none"]).default("none"),
+  /** emailjs: EmailJS REST API. terraforms: POST to a Terra Forms endpoint (Terra Desk). none: only saved in the console. */
+  delivery: z.enum(["emailjs", "terraforms", "none"]).default("none"),
+  /** Terra Forms endpoint, e.g. https://desk.example.com/f/<form id>. */
+  endpointUrl: z.union([z.literal(""), z.string().trim().url().max(500).startsWith("https://", "Use an https:// address")]).default(""),
   emailjs: z
     .object({
       serviceId: z.string().trim().max(60).default(""),
@@ -208,16 +212,19 @@ export const siteFormSchema = z.object({
       copyTemplateId: z.string().trim().max(60).default(""),
     })
     .default({ serviceId: "", templateId: "", publicKey: "", copyTemplateId: "" }),
+  /** New Terra Forms key (tf_...); leave out to keep the saved one, "" to remove it. */
+  terraFormsKey: z.string().trim().max(200).optional(),
   /** New EmailJS private key; leave out to keep the saved one, "" to remove it. */
   emailjsPrivateKey: z.string().trim().max(200).optional(),
   formType: z.string().trim().min(1).max(80).default("Request (via chat)"),
 });
 export type SiteFormInput = z.infer<typeof siteFormSchema>;
 
-export interface SiteFormDTO extends Omit<SiteFormInput, "emailjsPrivateKey"> {
+export interface SiteFormDTO extends Omit<SiteFormInput, "emailjsPrivateKey" | "terraFormsKey"> {
   id: string;
   siteId: string;
   privateKeyLast4: string | null;
+  terraKeyLast4: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -295,6 +302,7 @@ export const QUOTE_FORM_PRESET: SiteFormInput = {
     { key: "message", label: "Project details", type: "longtext", required: true, options: [] },
   ],
   delivery: "none",
+  endpointUrl: "",
   emailjs: { serviceId: "", templateId: "", publicKey: "", copyTemplateId: "" },
   formType: "Quote request (via chat)",
 };

@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { FORM_FIELD_TYPES, QUOTE_FORM_PRESET, type FormField, type FormSubmissionDTO, type SiteFormDTO, type SiteFormInput } from "@tc/shared";
 import { api } from "../api";
 
-type Editing = SiteFormInput & { id?: string; privateKeyLast4?: string | null };
+type Editing = SiteFormInput & { id?: string; privateKeyLast4?: string | null; terraKeyLast4?: string | null };
 
 const TYPE_LABELS: Record<FormField["type"], string> = {
   text: "Short text",
@@ -11,6 +11,7 @@ const TYPE_LABELS: Record<FormField["type"], string> = {
   phone: "Phone",
   longtext: "Long text",
   choice: "Choice",
+  conversation: "Chat link (filled in for you)",
 };
 
 const STATUS: Record<string, string> = { sent: "Sent", queued: "Waiting to send", failed: "Failed" };
@@ -43,10 +44,10 @@ export function FormsTab({ siteId }: { siteId: string }) {
   async function save() {
     if (!editing) return;
     setMsg(null);
-    const { id, privateKeyLast4: _k, ...body } = editing;
+    const { id, privateKeyLast4: _k, terraKeyLast4: _t, ...body } = editing;
     try {
       const saved = await api<SiteFormDTO>(id ? `/forms/${id}` : `/sites/${siteId}/forms`, { method: id ? "PUT" : "POST", body });
-      setEditing({ ...saved, emailjsPrivateKey: undefined });
+      setEditing({ ...saved, emailjsPrivateKey: undefined, terraFormsKey: undefined });
       setMsg("Saved");
       load();
     } catch (err) {
@@ -56,10 +57,25 @@ export function FormsTab({ siteId }: { siteId: string }) {
 
   async function test() {
     if (!editing?.id) return;
-    setMsg("Sending a test email…");
+    setMsg("Sending a test…");
     try {
       const r = await api<{ ok: boolean; error?: string }>(`/forms/${editing.id}/test`, { method: "POST", body: {} });
-      setMsg(r.ok ? "Test email sent. Check your inbox." : r.error ?? "The test failed");
+      setMsg(r.ok ? (editing.delivery === "terraforms" ? "Test request sent. Check Terra Desk." : "Test email sent. Check your inbox.") : r.error ?? "The test failed");
+    } catch (err) {
+      setMsg((err as Error).message);
+    }
+  }
+
+  async function importTerra() {
+    if (!editing) return;
+    setMsg("Reading the questions from Terra Forms…");
+    try {
+      const r = await api<{ name: string; fields: FormField[]; skipped: string[] }>(`/sites/${siteId}/forms/terra-import`, {
+        method: "POST",
+        body: { endpointUrl: editing.endpointUrl, terraFormsKey: editing.terraFormsKey, formId: editing.id },
+      });
+      setEditing({ ...editing, fields: r.fields });
+      setMsg(`Loaded ${r.fields.length} questions from "${r.name}".${r.skipped.length ? ` Not supported, left out: ${r.skipped.join(", ")}.` : ""} Check them, then Save form.`);
     } catch (err) {
       setMsg((err as Error).message);
     }
@@ -101,8 +117,12 @@ export function FormsTab({ siteId }: { siteId: string }) {
               <tr key={f.id}>
                 <td>{f.name}</td>
                 <td>{f.enabled ? "On" : "Off"}</td>
-                <td>{f.delivery === "emailjs" ? (f.privateKeyLast4 ? "Email (EmailJS)" : "Email (EmailJS), private key missing") : "Saved in the console only"}</td>
-                <td><button className="secondary" onClick={() => { setMsg(null); setEditing({ ...f, emailjsPrivateKey: undefined }); }}>Edit</button></td>
+                <td>
+                  {f.delivery === "emailjs"
+                    ? f.privateKeyLast4 ? "Email (EmailJS)" : "Email (EmailJS), private key missing"
+                    : f.delivery === "terraforms" ? "Terra Forms (Terra Desk)" : "Saved in the console only"}
+                </td>
+                <td><button className="secondary" onClick={() => { setMsg(null); setEditing({ ...f, emailjsPrivateKey: undefined, terraFormsKey: undefined }); }}>Edit</button></td>
               </tr>
             ))}
             {!forms.length && <tr><td colSpan={4} className="muted">No forms yet.</td></tr>}
@@ -140,9 +160,9 @@ export function FormsTab({ siteId }: { siteId: string }) {
           </label>
 
           <h2>Questions</h2>
-          <p className="small muted">"Name in email" must match the field names your email template uses, e.g. {"{{firstName}}"}. For choices, write one per line as value = label.</p>
+          <p className="small muted">"Name sent" is the field name your email template or Terra Desk form uses, e.g. first_name. For choices, write one per line as value = label.</p>
           <table className="table">
-            <thead><tr><th>Question</th><th>Name in email</th><th>Type</th><th>Required</th><th>Choices</th><th></th></tr></thead>
+            <thead><tr><th>Question</th><th>Name sent</th><th>Type</th><th>Required</th><th>Choices</th><th></th></tr></thead>
             <tbody>
               {editing.fields.map((f, i) => (
                 <tr key={`${editing.id ?? "new"}-${i}-${f.key}`}>
@@ -178,10 +198,36 @@ export function FormsTab({ siteId }: { siteId: string }) {
           <label>
             Delivery
             <select value={editing.delivery} onChange={(e) => setEditing({ ...editing, delivery: e.target.value as Editing["delivery"] })}>
+              <option value="terraforms">Terra Forms (Terra Desk)</option>
               <option value="emailjs">Email, through EmailJS</option>
               <option value="none">Only save it in the console</option>
             </select>
           </label>
+          {editing.delivery === "terraforms" && (
+            <>
+              <p className="small muted">
+                In Terra Desk, open Forms, create a form from the Website chat template, publish it as "Private website chat API" and create its key.
+                Paste the form's address and key here (the key is stored encrypted and never shown again), then select Load questions from Terra Forms.
+                Requests arrive in Terra Desk marked [Chat], as a Website Chat lead, with a link to the conversation.
+              </p>
+              <div className="grid2">
+                <label>
+                  Form address
+                  <input value={editing.endpointUrl} placeholder="https://desk.example.com/f/…" onChange={(e) => setEditing({ ...editing, endpointUrl: e.target.value })} />
+                </label>
+                <label>
+                  Key {editing.terraKeyLast4 ? `(saved, ends in ${editing.terraKeyLast4})` : "(not set)"}
+                  <input type="password" autoComplete="off" placeholder={editing.terraKeyLast4 ? "Leave empty to keep the saved key" : "tf_…"}
+                    value={editing.terraFormsKey ?? ""} onChange={(e) => setEditing({ ...editing, terraFormsKey: e.target.value || undefined })} />
+                </label>
+              </div>
+              <div className="row">
+                <button className="secondary" onClick={importTerra} disabled={!editing.endpointUrl || (!editing.terraFormsKey && !editing.terraKeyLast4)}>
+                  Load questions from Terra Forms
+                </button>
+              </div>
+            </>
+          )}
           {editing.delivery === "emailjs" && (
             <>
               <p className="small muted">
@@ -209,7 +255,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
           )}
           <div className="row">
             <button onClick={save}>Save form</button>
-            {editing.id && editing.delivery === "emailjs" && <button className="secondary" onClick={test}>Send a test email</button>}
+            {editing.id && editing.delivery !== "none" && <button className="secondary" onClick={test}>{editing.delivery === "terraforms" ? "Send a test request" : "Send a test email"}</button>}
             {editing.id && <button className="secondary danger" onClick={remove}>Delete</button>}
             <button className="secondary" onClick={() => setEditing(null)}>Close</button>
             {msg && <span className="small">{msg}</span>}

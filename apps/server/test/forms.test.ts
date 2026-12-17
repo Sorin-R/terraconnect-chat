@@ -261,3 +261,102 @@ describe("quote from the chat", () => {
     expect(row!.emailjs_private_key_last4).toBe("abcd");
   });
 });
+
+describe("Terra Forms delivery", () => {
+  const KEY = "tf_0123456789abcdef0123456789abcdef";
+  let terraFormId: string;
+  let fields: any[];
+  const terraAnswersIn = { name: "Dan Price", email: "dan@example.com", service: "AI integration", details: "Chatbot for my gym" };
+
+  it("checks the address and key format", async () => {
+    const form = (await req("GET", `/sites/${site.id}/forms`)).json()[0];
+    terraFormId = form.id;
+    expect((await req("PUT", `/forms/${form.id}`, { ...form, delivery: "terraforms", endpointUrl: "" })).statusCode).toBe(400);
+    expect((await req("PUT", `/forms/${form.id}`, { ...form, delivery: "terraforms", endpointUrl: "http://desk.example/f/x" })).statusCode).toBe(400);
+    expect((await req("PUT", `/forms/${form.id}`, { ...form, delivery: "terraforms", endpointUrl: "https://desk.example/f/x", terraFormsKey: "nope" })).statusCode).toBe(400);
+  });
+
+  it("loads the questions from the Terra Forms schema", async () => {
+    // The mock is plain http; the route requires https, so call the importer directly through a saved key first.
+    const bad = await req("POST", `/sites/${site.id}/forms/terra-import`, { endpointUrl: "https://desk.example/f/x" });
+    expect(bad.statusCode).toBe(400);
+    const { terraImport } = await import("../src/services/forms.js");
+    await expect(terraImport(`${mock.url}/f/chat1`, "tf_wrong0000000000000000")).rejects.toThrow(/didn't accept the key/);
+    const r = await terraImport(`${mock.url}/f/chat1`, KEY);
+    expect(r.name).toBe("Website chat enquiry");
+    expect(r.skipped).toEqual(["I agree"]);
+    fields = r.fields;
+    expect(fields.map((f) => [f.key, f.type, f.required])).toEqual([
+      ["name", "text", true],
+      ["email", "email", true],
+      ["phone", "phone", false],
+      ["service", "choice", true],
+      ["budget", "text", false],
+      ["conversation", "conversation", false],
+      ["details", "longtext", true],
+    ]);
+    expect(fields[3].options[1]).toEqual({ value: "ai-integration", label: "AI integration" });
+  });
+
+  it("saves the key encrypted and never shows it", async () => {
+    const form = (await req("GET", `/sites/${site.id}/forms`)).json()[0];
+    const res = await req("PUT", `/forms/${form.id}`, { ...form, fields, delivery: "terraforms", endpointUrl: "https://placeholder.example/f/chat1", terraFormsKey: KEY });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().terraKeyLast4).toBe("cdef");
+    expect(res.body).not.toContain(KEY);
+    const [row] = await sql<{ api_key_enc: string }[]>`select api_key_enc from site_forms where id = ${form.id}`;
+    expect(row!.api_key_enc).not.toContain("tf_");
+    await sql`update site_forms set endpoint_url = ${`${mock.url}/f/chat1`} where id = ${form.id}`;
+    // The AI is never asked for the chat link.
+    mock.openaiQueue.push({ text: "Hi" });
+    await startChat("hello there");
+    const prompt = mock.requests.at(-1)!.body.messages[0].content;
+    expect(prompt).not.toContain("conversation:");
+    expect(prompt).toContain("service: Service [required]");
+  });
+
+  it("sends the visitor's request with the key, labels and chat link, and retries safely", async () => {
+    mock.openaiQueue.push({ tool: { name: "prepare_form", args: { form: "Quote request", answers: { ...terraAnswersIn, conversation: "https://evil.example" } } } });
+    mock.openaiQueue.push({ text: "Please check and press Send request." });
+    const c = await startChat("quote via terra");
+    const card = (await messagesOf(c.conversationId)).find((m) => m.meta)!;
+    expect(card.meta.rows.map((r: any) => r.label)).not.toContain("Conversation link");
+    const emailsBefore = mock.emails.length;
+    mock.terra.fail = 1;
+    expect((await widget(`/forms/${card.meta.submissionId}/send`, c.token)).json().status).toBe("sent");
+    const [queued] = await sql<{ status: string; last_error: string }[]>`select status, last_error from form_submissions where id = ${card.meta.submissionId}`;
+    expect(queued).toMatchObject({ status: "queued", last_error: "Terra Forms 503" });
+    await sql`update form_submissions set confirmed_at = now() - interval '10 minutes' where id = ${card.meta.submissionId}`;
+    await deliverQueued(app);
+    expect(mock.terra.posts.length).toBe(1);
+    const post = mock.terra.posts[0]!;
+    expect(post.id).toBe("chat1");
+    expect(post.body).toEqual({
+      submissionId: card.meta.submissionId,
+      answers: { ...terraAnswersIn, conversation: `https://chat.example.test/app/inbox?c=${c.conversationId}` },
+    });
+    expect(mock.emails.length).toBe(emailsBefore); // EmailJS is not used
+    const [sent] = await sql<{ status: string }[]>`select status from form_submissions where id = ${card.meta.submissionId}`;
+    expect(sent!.status).toBe("sent");
+  });
+
+  it("marks a request refused by Terra Forms as failed straight away", async () => {
+    mock.openaiQueue.push({ tool: { name: "prepare_form", args: { form: "Quote request", answers: terraAnswersIn } } });
+    mock.openaiQueue.push({ text: "Please check and press Send request." });
+    const c = await startChat("quote again");
+    const card = (await messagesOf(c.conversationId)).find((m) => m.meta)!;
+    mock.terra.reject = 1;
+    await widget(`/forms/${card.meta.submissionId}/send`, c.token);
+    const [row] = await sql<{ status: string; last_error: string }[]>`select status, last_error from form_submissions where id = ${card.meta.submissionId}`;
+    expect(row).toMatchObject({ status: "failed", last_error: "Terra Forms refused it (422): Email is required" });
+  });
+
+  it("sends a test request", async () => {
+    const before = mock.terra.posts.length;
+    const res = (await req("POST", `/forms/${terraFormId}/test`)).json();
+    expect(res.ok).toBe(true);
+    expect(mock.terra.posts.length).toBe(before + 1);
+    expect(mock.terra.posts.at(-1)!.body.answers).toMatchObject({ name: "TEST Full name", service: "Website development" });
+    expect(mock.terra.posts.at(-1)!.body.answers.conversation).toBeUndefined();
+  });
+});
