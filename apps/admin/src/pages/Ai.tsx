@@ -357,7 +357,7 @@ function KnowledgeTab({ siteId }: { siteId: string }) {
       <div className="card">
         <h2>Try a search</h2>
         <div className="row">
-          <input style={{ flex: 1 }} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="How much is penetration testing?" />
+          <input style={{ flex: 1 }} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. What are your opening hours?" />
           <button className="secondary" onClick={async () => setHits(await api(`/sites/${siteId}/kb/search`, { method: "POST", body: { query } }))} disabled={!query.trim()}>Search</button>
         </div>
         {hits.map((h, i) => (

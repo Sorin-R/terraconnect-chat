@@ -5,7 +5,7 @@ For everyone else, the install guide is [INSTALL.md](../INSTALL.md). This page o
 - Folder: `/opt/terraconnect-chat` (code copied in, not a git clone), compose project `terraconnect-chat`.
 - Traefik routes `chat.terraconnect.co.uk` to the `web` container by labels (`docker-compose.traefik.yml`); the chat opens no ports of its own.
 - `.env` holds `CHAT_DOMAIN`, the secrets and `TRAEFIK_NETWORK`, `TRAEFIK_ENTRYPOINT`, `TRAEFIK_CERTRESOLVER`. `ENCRYPTION_KEY` must never change. Keep a copy of `.env` off the server.
-- Don't touch anything else on the VPS (Traefik, other sites, n8n).
+- Leave the other services on the server (Traefik and other sites) alone.
 
 ## Update
 

@@ -82,6 +82,8 @@ button { font: inherit; }
 .menu button { background: none; border: none; color: inherit; text-align: left; padding: 9px 10px; border-radius: 6px; cursor: pointer; font-size: 14px; }
 .menu button:hover, .menu button:focus-visible { background: rgba(127,127,127,.18); outline: none; }
 .menu button.danger { color: #ff6b6b; }
+.menu .src { color: inherit; opacity: .65; font-size: 12px; padding: 8px 10px 4px; margin-top: 4px; border-top: 1px solid ${p.border}; text-decoration: none; }
+.menu .src:hover { opacity: 1; text-decoration: underline; }
 .confirm { display: none; padding: 12px 14px; border-bottom: 1px solid ${p.border}; background: ${p.panel}; font-size: 14px; gap: 8px; flex-wrap: wrap; align-items: center; }
 .confirm.open { display: flex; }
 .confirm span { flex: 1 1 100%; }

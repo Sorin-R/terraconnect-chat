@@ -161,7 +161,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
 
           <h2>Questions</h2>
           <p className="small muted">"Name sent" is the field name your email template or Terra Desk form uses, e.g. first_name. For choices, write one per line as value = label.</p>
-          <table className="table">
+          <div className="form-fields-wrap"><table className="table form-fields">
             <thead><tr><th>Question</th><th>Name sent</th><th>Type</th><th>Required</th><th>Choices</th><th></th></tr></thead>
             <tbody>
               {editing.fields.map((f, i) => (
@@ -189,7 +189,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
           <button className="secondary" onClick={() => setEditing({ ...editing, fields: [...editing.fields, { key: `field${editing.fields.length + 1}`, label: "New question", type: "text", required: false, options: [] }] })}>
             Add a question
           </button>

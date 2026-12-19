@@ -57,6 +57,7 @@ export function App() {
         >
           Sign out
         </button>
+        <a className="small muted" href="https://github.com/Sorin-R/terraconnect-chat" target="_blank" rel="noopener">Source code (AGPL-3.0)</a>
       </aside>
       <main>
         <Routes>

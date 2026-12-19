@@ -91,7 +91,7 @@ const openai = await api("POST", `/workspaces/${wid}/llm-providers`, { kind: "op
 const claude = await api("POST", `/workspaces/${wid}/llm-providers`, { kind: "anthropic", baseUrl: `${mock.url}/v1`, apiKey: "sk-ant-demo-not-real-91Xd" }, t);
 await api("PUT", `/sites/${site.id}/ai`, {
   enabled: true, providerId: openai.id, model: "gpt-4.1-mini", temperature: 0.3, maxTokens: 600,
-  fallbacks: [{ providerId: claude.id, model: "claude-haiku-4-5" }], embeddingProviderId: null, embeddingModel: null, monthlyTokenBudget: 2000000, insightsEnabled: true,
+  fallbacks: [{ providerId: claude.id, model: "claude-haiku-5-5" }], embeddingProviderId: null, embeddingModel: null, monthlyTokenBudget: 2000000, insightsEnabled: true,
 }, t);
 const kb: Array<Record<string, unknown>> = [
   { kind: "text", title: "Services and prices", content: "Brightside Studio builds websites (from £1,500), online shops (from £3,500) and mobile apps (from £8,000). Every project includes hosting set-up and 30 days of support." },

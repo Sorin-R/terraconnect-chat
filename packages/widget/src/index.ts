@@ -92,6 +92,7 @@ class TerraconnectChat {
           <div class="menu" role="menu">
             <button role="menuitem" class="new-item">Start a new chat</button>
             <button role="menuitem" class="end-item danger">End chat</button>
+            <a role="menuitem" class="src" href="https://github.com/Sorin-R/terraconnect-chat" target="_blank" rel="noopener">Powered by Terraconnect Chat (open source)</a>
           </div></div>
         <div class="confirm" role="alertdialog"><span class="confirm-text"></span>
           <button class="btn confirm-yes">Yes</button><button class="btn ghost confirm-no">Cancel</button></div>
