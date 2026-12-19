@@ -40,7 +40,7 @@ The rest of this page is for developers.
 | `packages/widget` | The website chat widget, built to one `widget.js` the server serves |
 | `packages/shared` | Types, validation schemas and event names shared by every app |
 | `apps/mobile` | Terraconnect Support phone app (Expo, iOS and Android) |
-| `deploy/` | Caddy config and notes for the Terra Connect server |
+| `deploy/` | Caddy config used by the installer |
 | `install.sh`, `update.sh` | Self-hosting installer and updater (see INSTALL.md) |
 
 ## How it works

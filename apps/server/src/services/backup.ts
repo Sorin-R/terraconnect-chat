@@ -17,7 +17,7 @@ function stamp(d = new Date()): string {
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`;
 }
 
-/** Full database backups with pg_dump (custom format, compressed). Restore with pg_restore, see deploy/HOSTINGER.md. */
+/** Full database backups with pg_dump (custom format, compressed). Restore with pg_restore, see INSTALL.md section 9. */
 export class BackupService {
   private running: Promise<BackupInfo> | null = null;
 

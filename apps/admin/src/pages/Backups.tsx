@@ -93,7 +93,7 @@ export function BackupsPage() {
           </table>
         )}
       </div>
-      <p className="small muted">Restoring a backup replaces all current data, so it's done on the server. See the restore steps in deploy/HOSTINGER.md.</p>
+      <p className="small muted">Restoring a backup replaces all current data, so it's done on the server. See the restore steps in the install guide (section 9, Backups).</p>
     </section>
   );
 }
