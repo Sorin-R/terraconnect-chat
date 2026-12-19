@@ -1,6 +1,7 @@
 {
   "name": "terraconnect-chat",
   "private": true,
+  "version": "1.0.0",
   "packageManager": "pnpm@10.28.0",
   "scripts": {
     "dev:server": "pnpm --filter @tc/server dev",
