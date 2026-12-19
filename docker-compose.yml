@@ -1,4 +1,4 @@
-# Production stack. Install guide: INSTALL.md. Sorin's VPS (behind Traefik): deploy/HOSTINGER.md.
+# Production stack. Install guide: INSTALL.md.
 services:
   db:
     image: pgvector/pgvector:pg16

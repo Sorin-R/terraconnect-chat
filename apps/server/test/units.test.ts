@@ -54,7 +54,7 @@ describe("crawler safety", () => {
     ["::ffff:127.0.0.1", true],
     ["fd00::1", true],
     ["8.8.8.8", false],
-    ["2.24.129.129", false],
+    ["1.1.1.1", false],
   ])("%s private=%s", (ip, expected) => expect(isPrivateAddress(ip)).toBe(expected));
 
   it("refuses localhost and non-http links", async () => {

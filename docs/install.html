@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install guide · Terraconnect Chat</title>
+<meta name="description" content="Install Terraconnect Chat, a free, open-source, self-hosted live chat with an AI assistant, on your own server. Step-by-step guide with screenshots.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./">Terraconnect Chat</a>
+  <nav><a href="./">Overview</a><a href="install.html" aria-current="page">Install guide</a><a href="https://github.com/Sorin-R/terra-chat">GitHub</a></nav>
+</div></header>
+<main class="wrap doc">
+<p class="eyebrow">Documentation</p>
+<h1>Install Terraconnect Chat on your own server</h1>
+<p>Terraconnect Chat is a free, self-hosted live chat for your website, with an AI assistant that answers from your own knowledge and hands over to a person when needed. Your team answers from a web console and from the Terraconnect Support phone app (iOS and Android).</p>
+<p><strong>Your data stays with you.</strong> Conversations, contacts, settings, AI keys and backups are stored only on your server. Nobody else, including Terra Connect, can see them.</p>
+<p>Time needed: about 20 minutes.</p>
+<hr />
+<h2 id="contents">Contents</h2>
+<ol>
+<li><a href="#1-what-you-need">What you need</a></li>
+<li><a href="#2-point-a-subdomain-to-your-server">Point a subdomain to your server</a></li>
+<li><a href="#3-run-the-installer">Run the installer</a></li>
+<li><a href="#4-create-your-owner-account">Create your owner account</a></li>
+<li><a href="#5-add-the-chat-to-your-website">Add the chat to your website</a></li>
+<li><a href="#6-turn-on-the-ai-assistant">Turn on the AI assistant</a></li>
+<li><a href="#7-add-your-team">Add your team</a></li>
+<li><a href="#8-use-the-phone-app">Use the phone app</a></li>
+<li><a href="#9-backups">Backups</a></li>
+<li><a href="#10-updating">Updating</a></li>
+<li><a href="#11-keep-it-safe">Keep it safe</a></li>
+<li><a href="#12-server-already-running-other-websites">Server already running other websites</a></li>
+<li><a href="#13-troubleshooting">Troubleshooting</a></li>
+</ol>
+<hr />
+<h2 id="1-what-you-need">1. What you need</h2>
+<table>
+<thead>
+<tr>
+<th></th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A server (VPS)</strong></td>
+<td>Ubuntu 24.04 or 22.04, or Debian 12. At least <strong>2 GB RAM</strong>, 2 CPU cores and 20 GB disk. Any provider works (Hostinger, Hetzner, DigitalOcean, OVH and others), from about £5 a month. Use a fresh server if you can.</td>
+</tr>
+<tr>
+<td><strong>A domain you control</strong></td>
+<td>You'll create a subdomain for the chat, such as <code>chat.yourcompany.com</code>.</td>
+</tr>
+<tr>
+<td><strong>SSH access as root</strong></td>
+<td>Your provider shows the IP address and root password or SSH key.</td>
+</tr>
+<tr>
+<td><strong>An AI key (optional)</strong></td>
+<td>From OpenAI, Anthropic (Claude), DeepSeek, Qwen, GLM, Kimi, OpenRouter or Perplexity. Without one, every chat goes to a person.</td>
+</tr>
+</tbody>
+</table>
+<p>The server must have ports <strong>80</strong> and <strong>443</strong> free. If it already hosts websites, read <a href="#12-server-already-running-other-websites">section 12</a> first.</p>
+<h2 id="2-point-a-subdomain-to-your-server">2. Point a subdomain to your server</h2>
+<p>At the company where you manage your domain's DNS, add one record:</p>
+<table>
+<thead>
+<tr>
+<th>Type</th>
+<th>Name</th>
+<th>Value</th>
+<th>TTL</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>A</code></td>
+<td><code>chat</code></td>
+<td>your server's IP address, e.g. <code>203.0.113.10</code></td>
+<td>default</td>
+</tr>
+</tbody>
+</table>
+<p>This makes <code>chat.yourcompany.com</code> point to your server. It usually works within minutes but can take up to an hour.
+If you use Cloudflare, set the record to <strong>DNS only</strong> (grey cloud) during installation.</p>
+<h2 id="3-run-the-installer">3. Run the installer</h2>
+<p>Connect to the server (on Windows use PowerShell or Windows Terminal, on Mac use Terminal):</p>
+<pre><code class="language-bash">ssh root@203.0.113.10</code></pre>
+<p>Then run these three commands:</p>
+<pre><code class="language-bash">git clone https://github.com/Sorin-R/terra-chat.git /opt/terraconnect-chat
+cd /opt/terraconnect-chat
+sudo ./install.sh</code></pre>
+<p>(If <code>git</code> isn't found, run <code>apt update &amp;&amp; apt install -y git</code> first.)</p>
+<p>The installer asks for your chat address and time zone, then:</p>
+<ul>
+<li>checks the server (system, memory, disk, free ports) and that your subdomain points to it;</li>
+<li>installs Docker if it's missing;</li>
+<li>creates the settings file <code>.env</code> with new random passwords and keys;</li>
+<li>opens ports 80 and 443 in the firewall if <code>ufw</code> is on;</li>
+<li>builds and starts the chat, and gets a free HTTPS certificate from Let's Encrypt.</li>
+</ul>
+<p>The first run takes 3 to 10 minutes. At the end you'll see:</p>
+<pre><code class="language-text">  Open your chat console:   https://chat.yourcompany.com/app
+  Setup code (first visit): 3f9a1c7e20b4</code></pre>
+<p>Copy the setup code. If you lose it, show it again with <code>grep SETUP_CODE /opt/terraconnect-chat/.env</code>.</p>
+<p>The installer never deletes anything and is safe to run again.</p>
+<h2 id="4-create-your-owner-account">4. Create your owner account</h2>
+<ol>
+<li>Open <code>https://chat.yourcompany.com/app</code>.</li>
+<li>The welcome screen asks for your name, email, a password (at least 10 characters), your company name and the <strong>setup code</strong>.</li>
+<li>Select <strong>Create workspace</strong>.</li>
+</ol>
+<figure><a href="images/setup-owner.webp"><img src="images/setup-owner.webp" alt="The welcome screen. The setup code comes from the installer." loading="lazy"></a><figcaption>The welcome screen. The setup code comes from the installer.</figcaption></figure>
+<p>You can change your password later by selecting your name at the bottom of the menu.</p>
+<p>This first account is the owner: it can manage everything, including backups. After it's created, sign-up closes. Everyone else is added from the <strong>Team</strong> page.</p>
+<h2 id="5-add-the-chat-to-your-website">5. Add the chat to your website</h2>
+<ol>
+<li>In the console, open <strong>Websites</strong> and add your website: a name and its domain(s), e.g. <code>yourcompany.com, www.yourcompany.com</code>. The chat only works on the domains you list here.</li>
+<li>
+<p>Copy the <strong>install code</strong>. It's one line:</p>
+<pre><code class="language-html">&lt;script src=&quot;https://chat.yourcompany.com/widget.js&quot; data-site=&quot;tc_xxxxxxxxxxxx&quot; async&gt;&lt;/script&gt;</code></pre>
+</li>
+<li>
+<p>Paste it into your website just before <code>&lt;/body&gt;</code>, on every page:</p>
+<table>
+<thead>
+<tr>
+<th>Website type</th>
+<th>Where to paste it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>WordPress</td>
+<td>A plugin such as "WPCode" or "Insert Headers and Footers", in the <strong>footer</strong> box.</td>
+</tr>
+<tr>
+<td>Shopify</td>
+<td>Online Store &gt; Themes &gt; Edit code &gt; <code>theme.liquid</code>, before <code>&lt;/body&gt;</code>.</td>
+</tr>
+<tr>
+<td>Wix / Squarespace</td>
+<td>Settings &gt; Custom code (Wix) or Code injection (Squarespace), <strong>footer</strong>.</td>
+</tr>
+<tr>
+<td>Webflow</td>
+<td>Project settings &gt; Custom code &gt; Footer code.</td>
+</tr>
+<tr>
+<td>Your own HTML or PHP</td>
+<td>Your shared footer file, before <code>&lt;/body&gt;</code>.</td>
+</tr>
+</tbody>
+</table>
+</li>
+<li>
+<p>Under <strong>Chat appearance</strong> on the same page, set the chat title, greeting, <strong>AI assistant name</strong> (e.g. "Ava" or "Max"; if left empty it's "Assistant"), colour, light or dark theme, and left or right position.</p>
+<figure><a href="images/websites.webp"><img src="images/websites.webp" alt="Websites: allowed domains, the install code and the chat's look." loading="lazy"></a><figcaption>Websites: allowed domains, the install code and the chat's look.</figcaption></figure>
+</li>
+</ol>
+<blockquote>
+<p><strong>Website has a Content Security Policy?</strong> If the chat doesn't appear and the browser console mentions "Content Security Policy", add <code>https://chat.yourcompany.com</code> to <code>script-src</code> and <code>connect-src</code>, and <code>wss://chat.yourcompany.com</code> to <code>connect-src</code>.</p>
+</blockquote>
+<figure><a href="images/widget-chat.webp"><img src="images/widget-chat.webp" alt="The chat on a website, answered by the AI assistant." loading="lazy"></a><figcaption>The chat on a website, answered by the AI assistant.</figcaption></figure>
+<h2 id="6-turn-on-the-ai-assistant">6. Turn on the AI assistant</h2>
+<p>The AI is off until you add a key. Open <strong>AI assistant</strong> in the console:</p>
+<ol>
+<li>
+<p><strong>Providers</strong>: add your AI provider and paste its API key. Select <strong>Test</strong> to check it. Keys are stored encrypted on your server.</p>
+<figure><a href="images/ai-providers.webp"><img src="images/ai-providers.webp" alt="Add a provider, paste its key and press Test." loading="lazy"></a><figcaption>Add a provider, paste its key and press Test.</figcaption></figure>
+</li>
+<li>
+<p><strong>AI settings</strong>: choose the website, turn the AI on, and pick the model. Optionally choose an embedding model (e.g. OpenAI <code>text-embedding-3-small</code>) for smarter knowledge search, and set a monthly token budget.</p>
+<figure><a href="images/ai-settings.webp"><img src="images/ai-settings.webp" alt="Turn the AI on for a website and pick the model." loading="lazy"></a><figcaption>Turn the AI on for a website and pick the model.</figcaption></figure>
+</li>
+<li>
+<p><strong>Knowledge</strong>: teach it about your business. The fastest way is your <strong>sitemap</strong> (<code>https://yourcompany.com/sitemap.xml</code>), which reads your whole site. You can also add single pages, text, and question-and-answer pairs (opening hours, prices, policies).</p>
+<figure><a href="images/ai-knowledge.webp"><img src="images/ai-knowledge.webp" alt="Teach it from your sitemap, pages, text and Q&As." loading="lazy"></a><figcaption>Teach it from your sitemap, pages, text and Q&As.</figcaption></figure>
+</li>
+<li>
+<p><strong>Skill</strong>: the rules for how the assistant talks and when it hands a chat to a person. The default works well; edit it to add your tone, what not to promise, and when to call a human.</p>
+<figure><a href="images/ai-skill.webp"><img src="images/ai-skill.webp" alt="The skill: how the assistant talks and when it calls a person." loading="lazy"></a><figcaption>The skill: how the assistant talks and when it calls a person.</figcaption></figure>
+</li>
+<li>
+<p><strong>Forms</strong> (optional): let the assistant fill in a form with the visitor, such as a quote request. Select <strong>Add a quote request form</strong> for a ready-made one and change the questions to match yours. The assistant asks the questions in the chat, then shows the visitor a summary with <strong>Send request</strong> and <strong>Edit</strong> buttons. Nothing is sent until the visitor presses Send request. Requests are listed under Forms and you get a phone notification.</p>
+<ul>
+<li>With <strong>Terra Desk</strong>, choose <strong>Terra Forms (Terra Desk)</strong>. In Terra Desk, create a form from the <strong>Website chat</strong> template, publish it as <strong>Private website chat API</strong> and create its key. Paste the form address and key, select <strong>Load questions from Terra Forms</strong>, check them and save. Requests arrive in Terra Desk marked [Chat] with a link to the conversation.</li>
+<li>To receive them by email, choose <strong>Email, through EmailJS</strong> and enter your EmailJS service ID, template ID and public key (the same ones your website form uses, so the email looks the same). In EmailJS, under <strong>Account &gt; Security &gt; API Settings</strong>, choose <strong>Hybrid</strong> and keep <strong>Require Private Key for server-side requests</strong> ticked (not Server-side, which would block website forms that send from the visitor's browser). Then copy the <strong>Private Key</strong> from <strong>Account &gt; General</strong> and paste it here. Select <strong>Send a test email</strong> to check it.</li>
+<li>Chat requests are easy to spot: the subject starts with <code>[Chat]</code>, the form type says "(via chat)", and the message ends with a link to the conversation.</li>
+<li>For a copy to the visitor, create a second EmailJS template whose <strong>To Email</strong> is <code>{{to_email}}</code> and enter its ID. The assistant then asks visitors whether they'd like a copy.</li>
+<li>If an email fails, the request is kept and tried again for about an hour; you can also press <strong>Send now</strong>.</li>
+</ul>
+<figure><a href="images/ai-forms.webp"><img src="images/ai-forms.webp" alt="Forms: the ready-made quote request." loading="lazy"></a><figcaption>Forms: the ready-made quote request.</figcaption></figure>
+<figure><a href="images/ai-forms-edit.webp"><img src="images/ai-forms-edit.webp" alt="Editing a form: questions, choices and how you receive requests." loading="lazy"></a><figcaption>Editing a form: questions, choices and how you receive requests.</figcaption></figure>
+<figure><a href="images/widget-quote-card.webp"><img src="images/widget-quote-card.webp" alt="What the visitor sees: a summary with Send request and Edit." loading="lazy"></a><figcaption>What the visitor sees: a summary with Send request and Edit.</figcaption></figure>
+</li>
+<li>
+<p><strong>Test chat</strong>: try it before visitors do.</p>
+<figure><a href="images/ai-test-chat.webp"><img src="images/ai-test-chat.webp" alt="Test chat: try the assistant before visitors do." loading="lazy"></a><figcaption>Test chat: try the assistant before visitors do.</figcaption></figure>
+</li>
+</ol>
+<p><strong>Analytics</strong> (in the console menu) shows chats per day, how many the AI handled alone, handovers and why, first reply times, missed chats, ratings, leads, busiest hours, top topics, and the questions the AI couldn't answer. After each chat ends, the AI reads it once to note its topic, intent, outcome, mood and buying readiness ("chat insights"). This uses a few hundred tokens per chat, and you can switch it off in <strong>AI settings</strong>. Mention in your website's privacy notice that chats may be analysed by your AI provider.</p>
+<figure><a href="images/analytics.webp"><img src="images/analytics.webp" alt="Analytics for the last 30 days (demo data)." loading="lazy"></a><figcaption>Analytics for the last 30 days (demo data).</figcaption></figure>
+<p>When the AI can't help or a visitor asks for a person, the chat moves to <strong>Needs you</strong> in the inbox and your team gets a notification.</p>
+<figure><a href="images/inbox-handover.webp"><img src="images/inbox-handover.webp" alt="A chat handed to the team, with the AI's summary at the top." loading="lazy"></a><figcaption>A chat handed to the team, with the AI's summary at the top.</figcaption></figure>
+<h2 id="7-add-your-team">7. Add your team</h2>
+<p>Open <strong>Team</strong> and add each person with their email and a role:</p>
+<ul>
+<li><strong>Owner</strong>: everything, including backups.</li>
+<li><strong>Admin</strong>: websites, AI and team.</li>
+<li><strong>Agent</strong>: answers chats.</li>
+</ul>
+<figure><a href="images/team.webp"><img src="images/team.webp" alt="The Team page." loading="lazy"></a><figcaption>The Team page.</figcaption></figure>
+<h2 id="8-use-the-phone-app">8. Use the phone app</h2>
+<blockquote>
+<p><strong>Not in the stores yet.</strong> The Terraconnect Support app isn't in the App Store or Google Play yet. Until it is, use the web console on your phone (it works in any mobile browser). The steps below apply once it's published.</p>
+</blockquote>
+<ol>
+<li>Install <strong>Terraconnect Support</strong> from the App Store or Google Play.</li>
+<li>On the sign-in screen, enter your <strong>chat server</strong> address, e.g. <code>chat.yourcompany.com</code> (without <code>/app</code>), then your email and password.</li>
+<li>Allow notifications. You'll be alerted about new chats and handovers, and you can reply straight from the notification.</li>
+<li>Optional: in <strong>Settings</strong>, turn on Face ID or fingerprint lock and choose which notifications you get.</li>
+</ol>
+<p>Each person signs in with their own account. The app only talks to your server. Notification text (the chat's title and the start of the message) is delivered through Expo, Apple and Google's push services, like any app's notifications.</p>
+<h2 id="9-backups">9. Backups</h2>
+<ul>
+<li>The server makes a full backup <strong>every night at 02:00</strong> (your time zone) and keeps 14 days.</li>
+<li>
+<p>Owners can open <strong>Backups</strong> in the console to <strong>Back up now</strong>, download or delete backups.</p>
+<figure><a href="images/backups.webp"><img src="images/backups.webp" alt="Backups: back up now, download or delete." loading="lazy"></a><figcaption>Backups: back up now, download or delete.</figcaption></figure>
+</li>
+<li>
+<p><strong>Download a backup regularly and keep it off the server</strong> (your computer or cloud storage). A backup on a server that's lost is no backup.</p>
+</li>
+<li>Also keep a copy of the settings file <code>/opt/terraconnect-chat/.env</code> in a password manager. A backup can't be fully restored without the <code>ENCRYPTION_KEY</code> in it (your saved AI keys would be unreadable).</li>
+</ul>
+<p><strong>Restore</strong> (replaces all current data, so download a fresh backup first):</p>
+<pre><code class="language-bash">cd /opt/terraconnect-chat
+docker compose cp ./tc-chat-manual-YYYYMMDD-HHMMSS.dump db:/tmp/restore.dump
+docker compose stop server
+docker compose exec db pg_restore -U tc_chat -d tc_chat --clean --if-exists --no-owner /tmp/restore.dump
+docker compose start server</code></pre>
+<h2 id="10-updating">10. Updating</h2>
+<pre><code class="language-bash">cd /opt/terraconnect-chat
+sudo ./update.sh</code></pre>
+<p>It saves a database backup to <code>/opt/terraconnect-chat/backups/</code> first (the last 5 are kept), downloads the new version, rebuilds and restarts. Chats pause for about a minute. Your data and settings are kept.</p>
+<h2 id="11-keep-it-safe">11. Keep it safe</h2>
+<ul>
+<li><strong>Never delete Docker volumes.</strong> <code>docker compose down</code> is fine, but <code>docker compose down -v</code> <strong>deletes all chats and the backups stored on the server</strong>.</li>
+<li><strong>Never change <code>ENCRYPTION_KEY</code></strong> in <code>.env</code> after you've saved an AI key.</li>
+<li>Keep the server updated: <code>apt update &amp;&amp; apt upgrade -y</code> monthly.</li>
+<li>Allow only ports 22, 80 and 443 in your firewall. Prefer SSH keys to passwords.</li>
+<li>Use a strong, unique password for the owner account.</li>
+</ul>
+<p>Useful commands (run in <code>/opt/terraconnect-chat</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>docker compose ps</code></td>
+<td>Shows whether everything is running</td>
+</tr>
+<tr>
+<td><code>docker compose logs server --tail 100</code></td>
+<td>Latest chat server messages</td>
+</tr>
+<tr>
+<td><code>docker compose logs web --tail 100</code></td>
+<td>Latest web and HTTPS messages</td>
+</tr>
+<tr>
+<td><code>docker compose restart</code></td>
+<td>Restarts the chat</td>
+</tr>
+</tbody>
+</table>
+<h2 id="12-server-already-running-other-websites">12. Server already running other websites</h2>
+<p>The simple installer needs ports 80 and 443. If something else uses them (Nginx, Apache, Traefik, a control panel), the installer stops without changing anything, so your sites keep working. You have two options:</p>
+<p><strong>Easiest:</strong> use a separate small VPS for the chat.</p>
+<p><strong>Behind an existing Traefik:</strong> the chat can run without its own ports, with Traefik sending <code>chat.yourcompany.com</code> to it.</p>
+<ol>
+<li>Clone the code as in step 3, then create the settings file: <code>cp .env.example .env &amp;&amp; chmod 600 .env</code>.</li>
+<li>Fill in <code>.env</code>: <code>CHAT_DOMAIN</code>, <code>TIMEZONE</code>, and new values for <code>POSTGRES_PASSWORD</code>, <code>JWT_SECRET</code>, <code>ENCRYPTION_KEY</code> (<code>openssl rand -hex 32</code> for each) and <code>SETUP_CODE</code> (<code>openssl rand -hex 6</code>).</li>
+<li>Find your Traefik settings from a site it already serves:
+   <code>docker inspect &lt;container&gt; --format '{{json .Config.Labels}}'</code> shows the entrypoint and certresolver names;
+   <code>docker network ls</code> shows the network Traefik uses.</li>
+<li>In <code>.env</code>, uncomment <code>COMPOSE_FILE=docker-compose.yml:docker-compose.traefik.yml</code> and set <code>TRAEFIK_NETWORK</code>, <code>TRAEFIK_ENTRYPOINT</code> and <code>TRAEFIK_CERTRESOLVER</code>.</li>
+<li>Run <code>sudo ./install.sh</code>. It sees the Traefik setting and skips the port check.</li>
+</ol>
+<p>With Nginx or Apache, use a separate VPS, or a reverse proxy rule to the chat's web container if you know how to set one up.</p>
+<h2 id="13-troubleshooting">13. Troubleshooting</h2>
+<table>
+<thead>
+<tr>
+<th>Problem</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Installer: "ports 80/443 are already used"</td>
+<td>Another web server runs on this machine. See <a href="#12-server-already-running-other-websites">section 12</a>.</td>
+</tr>
+<tr>
+<td>Installer: domain "has no DNS A record" or "points to" another IP</td>
+<td>Check the <code>A</code> record from step 2. Wait a few minutes and run <code>sudo ./install.sh</code> again.</td>
+</tr>
+<tr>
+<td>HTTPS doesn't work / certificate error</td>
+<td>DNS must point to this server and ports 80 and 443 must be open in your provider's firewall too. Check <code>docker compose logs web --tail 50</code>. Let's Encrypt retries automatically.</td>
+</tr>
+<tr>
+<td>"Wrong setup code"</td>
+<td>Run <code>grep SETUP_CODE /opt/terraconnect-chat/.env</code> and use that code.</td>
+</tr>
+<tr>
+<td>The chat bubble doesn't appear on the website</td>
+<td>Check the site's domain is in <strong>Allowed domains</strong> (with and without <code>www</code>), the code is on the page, and see the Content Security Policy note in step 5.</td>
+</tr>
+<tr>
+<td>The AI doesn't answer</td>
+<td><strong>AI assistant &gt; Providers &gt; Test</strong>, check the AI is on for that website, and check your provider account has credit.</td>
+</tr>
+<tr>
+<td>Phone app: "isn't a Terraconnect Chat server"</td>
+<td>Enter only the address, e.g. <code>chat.yourcompany.com</code>, without <code>/app</code> or <code>https://</code>.</td>
+</tr>
+<tr>
+<td>No notifications on the phone</td>
+<td>Allow notifications for the app in the phone's settings, then check <strong>Settings</strong> in the app.</td>
+</tr>
+<tr>
+<td>Forgot a password</td>
+<td>On the server run <code>cd /opt/terraconnect-chat &amp;&amp; docker compose exec server node dist/cli/reset-password.js you@example.com</code>. It prints a new password; sign in and change it under your name.</td>
+</tr>
+<tr>
+<td>Something else</td>
+<td><code>docker compose ps</code> and <code>docker compose logs --tail 100</code>, then open an issue on GitHub with the output (remove any secrets first).</td>
+</tr>
+</tbody>
+</table>
+<p class="back"><a href="#">Back to top</a></p>
+</main>
+<footer class="wrap foot">Terraconnect Chat is free software under the <a href="https://github.com/Sorin-R/terra-chat/blob/main/LICENSE">GNU AGPL-3.0</a>. Made by <a href="https://terraconnect.co.uk">Terra Connect LTD</a>. Screenshots use a made-up company.</footer>
+</body>
+</html>

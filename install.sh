@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Terraconnect Chat installer for a fresh Ubuntu or Debian server.
 #
-#   git clone https://github.com/Sorin-R/terraconnect-chat.git /opt/terraconnect-chat
+#   git clone https://github.com/Sorin-R/terra-chat.git /opt/terraconnect-chat
 #   cd /opt/terraconnect-chat && sudo ./install.sh
 #
 # Options (all optional; the script asks for anything missing):
@@ -13,7 +13,7 @@
 # Safe to run again: it never overwrites an existing .env, so secrets and data are kept.
 set -Eeuo pipefail
 
-REPO_URL="https://github.com/Sorin-R/terraconnect-chat.git"
+REPO_URL="https://github.com/Sorin-R/terra-chat.git"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOMAIN="" TZONE="" YES=0 SKIP_DNS=0
 

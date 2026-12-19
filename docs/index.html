@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terraconnect Chat · Free, self-hosted AI live chat for your website</title>
+<meta name="description" content="Terraconnect Chat is a free, open-source live chat for your website with an AI assistant that answers from your own knowledge and hands chats to your team. Runs on your own server.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+  <a class="brand" href="./">Terraconnect Chat</a>
+  <nav><a href="./" aria-current="page">Overview</a><a href="install.html">Install guide</a><a href="https://github.com/Sorin-R/terra-chat">GitHub</a></nav>
+</div></header>
+<main>
+<section class="wrap hero">
+  <p class="eyebrow">Free and open source · AGPL-3.0</p>
+  <h1>AI live chat for your website, on your own server</h1>
+  <p class="lead">An AI assistant that answers visitors from your own knowledge, collects quote requests, and hands the chat to your team when a person is needed. Your chats and keys stay on your server.</p>
+  <div class="btns"><a class="btn" href="install.html">Read the install guide</a><a class="btn ghost" href="https://github.com/Sorin-R/terra-chat">View on GitHub</a></div>
+</section>
+<figure class="wrap wide shot-hero"><img src="images/widget-chat.webp" alt="The chat on a website, with the AI assistant answering a visitor"></figure>
+
+<section class="wrap">
+  <h2>What it does</h2>
+  <div class="grid">
+    <div class="card"><h3>One line on any website</h3><p>WordPress, Shopify, Wix, Squarespace, Webflow or your own code. Matches your site's light or dark mode.</p></div>
+    <div class="card"><h3>Your choice of AI</h3><p>OpenAI, Claude, DeepSeek, Qwen, GLM, Kimi, OpenRouter or Perplexity, with your own key and a monthly budget.</p></div>
+    <div class="card"><h3>Answers from your knowledge</h3><p>Reads your sitemap, pages and Q&amp;As, and follows the rules you set for tone and handover.</p></div>
+    <div class="card"><h3>Hands over to a person</h3><p>Chats move to the team inbox with a summary, and your team gets a notification.</p></div>
+    <div class="card"><h3>Quote requests in the chat</h3><p>The assistant asks your questions, the visitor checks the summary, and only then is it sent to you.</p></div>
+    <div class="card"><h3>Analytics and backups</h3><p>Chats, handovers, reply times, leads and unanswered questions. Nightly backups you can download.</p></div>
+  </div>
+</section>
+
+<section class="wrap wide">
+  <h2>A quick tour</h2>
+  <div class="tour">
+    <figure><img src="images/inbox-handover.webp" alt="The team inbox" loading="lazy"><figcaption>The inbox: a chat the AI handed over, with its summary.</figcaption></figure>
+    <figure><img src="images/analytics.webp" alt="Analytics" loading="lazy"><figcaption>Analytics: what visitors ask and how chats end.</figcaption></figure>
+    <figure><img src="images/ai-knowledge.webp" alt="Knowledge" loading="lazy"><figcaption>Knowledge: teach the assistant about your business.</figcaption></figure>
+    <figure><img src="images/widget-quote-card.webp" alt="A quote request in the chat" loading="lazy"><figcaption>A quote request, confirmed by the visitor before it's sent.</figcaption></figure>
+    <figure><img src="images/websites.webp" alt="Websites page" loading="lazy"><figcaption>Websites: the install code and the chat's look.</figcaption></figure>
+    <figure><img src="images/widget-dark.webp" alt="The chat in dark mode" loading="lazy"><figcaption>The chat follows your site's dark mode.</figcaption></figure>
+  </div>
+</section>
+
+<section class="wrap">
+  <h2>Install in about 20 minutes</h2>
+  <p>You need a small Ubuntu or Debian server (2 GB RAM is enough) and a subdomain such as <code>chat.yourcompany.com</code>. Then:</p>
+<pre><code>git clone https://github.com/Sorin-R/terra-chat.git /opt/terraconnect-chat
+cd /opt/terraconnect-chat
+sudo ./install.sh</code></pre>
+  <p>The installer sets up Docker, HTTPS and the database, then prints your console address and a setup code. The <a href="install.html">install guide</a> walks through every step with screenshots, from DNS to your first AI answer.</p>
+  <h2>Your data stays with you</h2>
+  <p>Conversations, contacts, settings, AI keys and backups are stored only on your server, and AI keys are encrypted. Messages go only to the AI provider you choose, to answer them.</p>
+</section>
+</main>
+<footer class="wrap foot">Terraconnect Chat is free software under the <a href="https://github.com/Sorin-R/terra-chat/blob/main/LICENSE">GNU AGPL-3.0</a>. Made by <a href="https://terraconnect.co.uk">Terra Connect LTD</a>. Screenshots use a made-up company.</footer>
+</body>
+</html>

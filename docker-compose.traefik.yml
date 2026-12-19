@@ -1,4 +1,4 @@
-# Use on a server where Traefik already owns ports 80 and 443 (Sorin's Hostinger VPS):
+# Use on a server where Traefik already owns ports 80 and 443 (see INSTALL.md, section 12):
 #   docker compose -f docker-compose.yml -f docker-compose.traefik.yml up -d --build
 # Traefik terminates HTTPS; this stack opens no public ports of its own.
 services:

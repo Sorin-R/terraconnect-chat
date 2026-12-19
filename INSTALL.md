@@ -59,7 +59,7 @@ ssh root@203.0.113.10
 Then run these three commands:
 
 ```bash
-git clone https://github.com/Sorin-R/terraconnect-chat.git /opt/terraconnect-chat
+git clone https://github.com/Sorin-R/terra-chat.git /opt/terraconnect-chat
 cd /opt/terraconnect-chat
 sudo ./install.sh
 ```
@@ -147,6 +147,8 @@ Open **Team** and add each person with their email and a role:
 - **Agent**: answers chats.
 
 ## 8. Use the phone app
+
+> **Not in the stores yet.** The Terraconnect Support app isn't in the App Store or Google Play yet. Until it is, use the web console on your phone (it works in any mobile browser). The steps below apply once it's published.
 
 1. Install **Terraconnect Support** from the App Store or Google Play.
 2. On the sign-in screen, enter your **chat server** address, e.g. `chat.yourcompany.com` (without `/app`), then your email and password.

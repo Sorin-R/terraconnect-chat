@@ -245,7 +245,7 @@ export interface FormSubmissionDTO {
   sentAt: string | null;
 }
 
-/** The fields of terraconnect.co.uk's Get a Quote form, as a starting point for a "Quote request" form. */
+/** A typical quote request form, as a starting point for a "Quote request" form. */
 export const QUOTE_FORM_PRESET: SiteFormInput = {
   name: "Quote request",
   enabled: true,

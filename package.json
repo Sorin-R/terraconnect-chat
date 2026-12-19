@@ -9,5 +9,6 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "migrate": "pnpm --filter @tc/server migrate"
-  }
+  },
+  "license": "AGPL-3.0-only"
 }
