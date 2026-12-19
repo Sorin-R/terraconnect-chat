@@ -11,10 +11,10 @@ Free, open-source, self-hosted live chat for your website, with an AI assistant 
 - **Analytics**: chats per day, AI-only vs. handed over, reply times, ratings, leads, topics and unanswered questions.
 - **Your data stays on your server**, with nightly backups you can download.
 
-**Documentation and install guide with screenshots:** [docs](https://sorin-r.github.io/terra-chat/) (also in [INSTALL.md](INSTALL.md)). On a fresh Ubuntu server it's three commands:
+**Documentation and install guide with screenshots:** [docs](https://sorin-r.github.io/terraconnect-chat/) (also in [INSTALL.md](INSTALL.md)). On a fresh Ubuntu server it's three commands:
 
 ```bash
-git clone https://github.com/Sorin-R/terra-chat.git /opt/terraconnect-chat
+git clone https://github.com/Sorin-R/terraconnect-chat.git /opt/terraconnect-chat
 cd /opt/terraconnect-chat
 sudo ./install.sh
 ```

@@ -117,7 +117,7 @@ async function openAiChat(conn: ProviderConn, req: ChatRequest): Promise<ChatRes
 
   const headers: Record<string, string> = { "content-type": "application/json", authorization: `Bearer ${conn.apiKey}` };
   if (conn.kind === "openrouter") {
-    headers["HTTP-Referer"] = process.env.PUBLIC_URL ?? "https://github.com/Sorin-R/terra-chat";
+    headers["HTTP-Referer"] = process.env.PUBLIC_URL ?? "https://github.com/Sorin-R/terraconnect-chat";
     headers["X-Title"] = "Terraconnect Chat";
   }
   const res = await fetch(`${conn.baseUrl.replace(/\/$/, "")}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), signal: req.signal });

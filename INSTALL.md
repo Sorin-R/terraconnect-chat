@@ -59,7 +59,7 @@ ssh root@203.0.113.10
 Then run these three commands:
 
 ```bash
-git clone https://github.com/Sorin-R/terra-chat.git /opt/terraconnect-chat
+git clone https://github.com/Sorin-R/terraconnect-chat.git /opt/terraconnect-chat
 cd /opt/terraconnect-chat
 sudo ./install.sh
 ```
