@@ -424,7 +424,7 @@ class TerraconnectChat {
     this.streaming.forEach((el) => el.remove());
     this.streaming.clear();
     const rate = this.root.querySelector<HTMLElement>(".rate");
-    if (rate) rate.hidden = !this.conversationId;
+    if (rate) rate.hidden = !this.endedConversationId;
     this.root.querySelector<HTMLElement>(".rated")!.hidden = true;
     this.els.typing.hidden = true;
     this.render();
