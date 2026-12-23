@@ -58,6 +58,16 @@ describe("ending quiet chats", () => {
     expect((await statusOf(unanswered))!.status).toBe("human");
   });
 
+  it("ignores automatic notes after the last reply, like a sent quote request", async () => {
+    const sent = await chat("ai", "ai", 10);
+    const asked = await chat("ai", "visitor", 10);
+    for (const id of [sent, asked])
+      await sql`insert into messages (conversation_id, sender_type, body, created_at) values (${id}, 'system', 'Quote request sent.', now() - interval '8 minutes')`;
+    expect(await closeIdleConversations(undefined, sql)).toEqual([sent]);
+    expect((await statusOf(asked))!.status).toBe("ai");
+    await sql`update conversations set status = 'closed' where id = ${asked}`;
+  });
+
   it("follows the website's setting, and 0 switches it off", async () => {
     await app.inject({ method: "PATCH", url: `/sites/${site.id}`, headers: auth(owner.accessToken), payload: { settings: { autoCloseMinutes: 0 } } });
     const id = await chat("ai", "ai", 120);

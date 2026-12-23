@@ -197,7 +197,7 @@ export const AUTO_CLOSE_MESSAGE = "This chat ended because there was no activity
 
 /**
  * Ends quiet chats: no message for the site's autoCloseMinutes (default 5), and the last message was not the
- * visitor's (a visitor still waiting for an answer is never cut off). Returns the ids closed.
+ * visitor's (a visitor still waiting for an answer is never cut off). Automatic system notes are ignored. Returns the ids closed.
  */
 export async function closeIdleConversations(io: IOServer | undefined, sql: Sql): Promise<string[]> {
   const rows = await sql<{ id: string; workspace_id: string }[]>`
@@ -208,7 +208,9 @@ export async function closeIdleConversations(io: IOServer | undefined, sql: Sql)
         and coalesce((s.settings->>'autoCloseMinutes')::int, ${DEFAULT_AUTO_CLOSE_MINUTES}) > 0
         and coalesce(c.last_message_at, c.created_at)
           < now() - make_interval(mins => coalesce((s.settings->>'autoCloseMinutes')::int, ${DEFAULT_AUTO_CLOSE_MINUTES}))
-        and (select m.sender_type from messages m where m.conversation_id = c.id order by m.created_at desc limit 1) in ('ai', 'agent')
+        -- automatic notes (a sent quote request, a handover note) don't count: look at the last real message
+        and (select m.sender_type from messages m where m.conversation_id = c.id and m.sender_type <> 'system'
+             order by m.created_at desc limit 1) in ('ai', 'agent')
       limit 200
     )
     update conversations c set status = 'closed', closed_by = 'system'

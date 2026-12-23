@@ -145,6 +145,9 @@ class TerraconnectChat {
     q<HTMLButtonElement>(".launcher").addEventListener("click", () => this.toggle());
     this.root.querySelectorAll<HTMLButtonElement>(".rate-btn").forEach((b) => b.addEventListener("click", () => this.rate(b.dataset.r as "good" | "bad")));
     q<HTMLButtonElement>(".close").addEventListener("click", () => this.toggle(false));
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") void this.resync();
+    });
     this.els.send.addEventListener("click", () => this.submit());
     this.els.human.addEventListener("click", () => this.requestHuman());
     let typingTimer: number | undefined;
@@ -243,9 +246,45 @@ class TerraconnectChat {
       this.messages.forEach((m) => d.messageIds.includes(m.id) && (m.readAt = now));
       this.render();
     });
+    let connectedBefore = false;
+    this.socket.on("connect", () => {
+      if (connectedBefore) void this.resync(true); // back after a dropped connection: catch up on what we missed
+      connectedBefore = true;
+    });
     this.socket.on("connect_error", () => {
       /* socket.io retries on its own */
     });
+  }
+
+  private lastSync = Date.now();
+
+  /**
+   * Checks the chat against the server, e.g. when the tab comes back after a while. If the chat was closed
+   * meanwhile (say for inactivity while the computer slept), it is cleared; otherwise missed messages are added.
+   */
+  private async resync(force = false) {
+    if (!this.started || this.isEnded || !this.conversationId) return;
+    if (!force && Date.now() - this.lastSync < 30_000) return;
+    this.lastSync = Date.now();
+    try {
+      const s = await this.api<{ conversationId: string | null; messages: Msg[] }>("/session", {
+        visitorToken: this.token ?? undefined,
+        pageUrl: location.href,
+      });
+      if (this.isEnded || !this.conversationId) return;
+      if (s.conversationId !== this.conversationId) {
+        this.markEnded();
+        return;
+      }
+      const missed = s.messages.filter((m) => !this.messages.some((x) => x.id === m.id));
+      if (missed.length) {
+        this.messages.push(...missed);
+        this.messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        this.render();
+      }
+    } catch {
+      /* offline: try again next time */
+    }
   }
 
   private openCounted = false;
@@ -272,6 +311,7 @@ class TerraconnectChat {
       this.unread = 0;
       this.els.badge.style.display = "none";
       this.start().then(() => this.markRead()).catch(() => this.renderError());
+      void this.resync();
       setTimeout(() => this.els.input.focus(), 50);
     }
   }
@@ -375,9 +415,14 @@ class TerraconnectChat {
     this.markEnded();
   }
 
+  /** The chat ended (by the visitor, the team or for inactivity): the old messages are cleared from the window. */
   private markEnded() {
     this.isEnded = true;
     this.endedConversationId = this.conversationId;
+    this.conversationId = null;
+    this.messages = [];
+    this.streaming.forEach((el) => el.remove());
+    this.streaming.clear();
     const rate = this.root.querySelector<HTMLElement>(".rate");
     if (rate) rate.hidden = !this.conversationId;
     this.root.querySelector<HTMLElement>(".rated")!.hidden = true;
@@ -416,7 +461,7 @@ class TerraconnectChat {
     const m = this.els.msgs;
     m.innerHTML = "";
     const greeting = this.config.settings.greeting || "Hi! How can we help you today?";
-    m.appendChild(this.bubble("them", formatMessage(greeting)));
+    if (!this.isEnded) m.appendChild(this.bubble("them", formatMessage(greeting)));
     let lastWho = "";
     for (const msg of this.messages) {
       if (msg.meta?.kind === "form") {
