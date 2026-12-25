@@ -1,6 +1,7 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 import { api, getSession, onSessionChange, setSession } from "./api";
+import { useApi } from "./hooks";
 import { LoginPage } from "./pages/Login";
 import { SitesPage } from "./pages/Sites";
 import { TeamPage } from "./pages/Team";
@@ -17,17 +18,26 @@ export interface Me {
 
 export function App() {
   const session = useSyncExternalStore(onSessionChange, getSession);
-  const [me, setMe] = useState<Me | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // The key gives every account a console of its own: nothing of one person is left for the next.
+  return session ? <Console key={session.userId} /> : <LoginPage />;
+}
 
-  useEffect(() => {
-    if (!session) return setMe(null);
-    api<Me>("/me").then(setMe, (e) => setError(e.message));
-  }, [session?.userId]);
-
-  if (!session) return <LoginPage />;
-  if (error) return <div className="center">Could not load your account: {error}</div>;
-  if (!me) return <div className="center">Loading…</div>;
+function Console() {
+  const { data: me, error, reload } = useApi<Me>("/me");
+  if (!me) {
+    if (!error) return <div className="center">Loading…</div>;
+    return (
+      <div className="center">
+        <div className="card">
+          <p>Could not load your account: {error}</p>
+          <div className="row">
+            <button onClick={reload}>Try again</button>
+            <button className="secondary" onClick={() => setSession(null)}>Sign out</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
   const ws = me.workspaces[0];
   if (!ws) return <div className="center">You are not a member of any workspace yet.</div>;
   const canAdmin = ws.role !== "agent";

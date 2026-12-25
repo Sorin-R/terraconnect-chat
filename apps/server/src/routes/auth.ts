@@ -10,11 +10,19 @@ import {
   sha256,
   verifyPassword,
 } from "../lib/auth.js";
+import type { Db } from "../db/index.js";
 import { agentAuth } from "../lib/access.js";
 import { conflict, forbidden, unauthorized } from "../lib/errors.js";
+import { disconnectAgent } from "../services/chat.js";
 
 // A real hash, so a login for an unknown email takes as long as one for a known email.
 const DUMMY_HASH = "$2b$12$GiqVfqAst7Oij7XS2FbXXO1k6jO2GflCE0UM98CJ425joCijJBImu";
+
+/** Registrations queue on this lock, so two people can't both become "the first owner". */
+const REGISTER_LOCK = 7_240_116;
+
+/** The same refresh token may arrive twice this close together: two open tabs, or a phone that lost the first reply. */
+const REFRESH_GRACE_SECONDS = 60;
 
 export async function authRoutes(app: FastifyInstance) {
   const { sql, tokens, config } = app.ctx;
@@ -22,6 +30,7 @@ export async function authRoutes(app: FastifyInstance) {
   async function issueTokens(userId: string) {
     const refreshToken = randomToken();
     const expires = new Date(Date.now() + REFRESH_TOKEN_TTL_DAYS * 864e5);
+    await sql`delete from refresh_tokens where user_id = ${userId} and expires_at < now()`;
     await sql`insert into refresh_tokens (user_id, token_hash, expires_at) values (${userId}, ${sha256(refreshToken)}, ${expires})`;
     return {
       accessToken: await tokens.signAgent(userId),
@@ -34,21 +43,27 @@ export async function authRoutes(app: FastifyInstance) {
 
   /** Lets the console show "Create the owner account" (and the setup-code box) on a fresh install. */
   app.get("/setup-status", async () => {
-    const [{ count }] = await sql<{ count: number }[]>`select count(*)::int as count from users`;
+    const [{ count }] = await sql<[{ count: number }]>`select count(*)::int as count from users`;
     return { needsOwner: count === 0, needsSetupCode: count === 0 && !!config.SETUP_CODE, signupOpen: count === 0 || config.ALLOW_SIGNUP };
   });
 
   app.post("/auth/register", strict, async (req, reply) => {
     const body = registerSchema.parse(req.body);
-    const [{ count }] = await sql<{ count: number }[]>`select count(*)::int as count from users`;
-    if (count > 0 && !config.ALLOW_SIGNUP) throw forbidden("Sign-up is closed. Ask a workspace admin to add you.");
-    if (count === 0 && config.SETUP_CODE && !sameSecret(body.setupCode ?? "", config.SETUP_CODE)) {
-      throw forbidden("Wrong setup code. Use the code the installer showed (also in the .env file as SETUP_CODE).");
-    }
-    const existing = await sql`select 1 from users where email = ${body.email}`;
-    if (existing.length) throw conflict("An account with this email already exists");
+    const assertMayRegister = async (db: Db) => {
+      const [{ count }] = await db<[{ count: number }]>`select count(*)::int as count from users`;
+      if (count > 0 && !config.ALLOW_SIGNUP) throw forbidden("Sign-up is closed. Ask a workspace admin to add you.");
+      if (count === 0 && config.SETUP_CODE && !sameSecret(body.setupCode ?? "", config.SETUP_CODE)) {
+        throw forbidden("Wrong setup code. Use the code the installer showed (also in the .env file as SETUP_CODE).");
+      }
+      const existing = await db`select 1 from users where email = ${body.email}`;
+      if (existing.length) throw conflict("An account with this email already exists");
+    };
+    await assertMayRegister(sql);
     const passwordHash = await hashPassword(body.password);
     const result = await sql.begin(async (tx) => {
+      // Checked again under a lock: hashing takes long enough for a second registration to slip in.
+      await tx`select pg_advisory_xact_lock(${REGISTER_LOCK})`;
+      await assertMayRegister(tx);
       const [user] = await tx<{ id: string }[]>`
         insert into users (email, name, password_hash) values (${body.email}, ${body.name}, ${passwordHash}) returning id`;
       const [ws] = await tx<{ id: string }[]>`insert into workspaces (name) values (${body.workspaceName}) returning id`;
@@ -74,18 +89,26 @@ export async function authRoutes(app: FastifyInstance) {
     const { refreshToken } = refreshSchema.parse(req.body);
     const hash = sha256(refreshToken);
     // Rotate: the old token is revoked as the new one is issued.
-    const rows = await sql<{ id: string; user_id: string; expires_at: Date; revoked_at: Date | null }[]>`
-      update refresh_tokens set revoked_at = now()
+    const [rotated] = await sql<{ user_id: string }[]>`
+      update refresh_tokens set revoked_at = now(), rotated_at = now()
       where token_hash = ${hash} and revoked_at is null and expires_at > now()
-      returning id, user_id, expires_at, revoked_at`;
-    if (!rows[0]) {
-      // A revoked token being reused suggests theft: revoke every session of that user.
-      const reused = await sql<{ user_id: string }[]>`select user_id from refresh_tokens where token_hash = ${hash} and revoked_at is not null`;
-      if (reused[0]) await sql`update refresh_tokens set revoked_at = now() where user_id = ${reused[0].user_id} and revoked_at is null`;
-      throw unauthorized("Session expired, please sign in again");
-    }
-    return { userId: rows[0].user_id, ...(await issueTokens(rows[0].user_id)) };
+      returning user_id`;
+    if (rotated) return { userId: rotated.user_id, ...(await issueTokens(rotated.user_id)) };
+
+    const [old] = await sql<{ user_id: string; just_rotated: boolean }[]>`
+      select user_id, coalesce(rotated_at > now() - make_interval(secs => ${REFRESH_GRACE_SECONDS}), false) as just_rotated
+      from refresh_tokens where token_hash = ${hash} and revoked_at is not null and expires_at > now()`;
+    if (old?.just_rotated) return { userId: old.user_id, ...(await issueTokens(old.user_id)) };
+    // A token used again long after it was replaced suggests theft: end every session of that user.
+    if (old) await endSessions(old.user_id);
+    throw unauthorized("Session expired, please sign in again");
   });
+
+  /** Signs a user out everywhere: refresh tokens stop working (no grace period) and open live connections are closed. */
+  async function endSessions(userId: string) {
+    await sql`update refresh_tokens set revoked_at = coalesce(revoked_at, now()), rotated_at = null where user_id = ${userId}`;
+    disconnectAgent(app.ctx.io, userId);
+  }
 
   app.post("/auth/logout", async (req) => {
     const { refreshToken } = refreshSchema.parse(req.body);
@@ -94,7 +117,7 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   app.post("/auth/logout-all", { preHandler: agentAuth(tokens) }, async (req) => {
-    await sql`update refresh_tokens set revoked_at = now() where user_id = ${req.userId!} and revoked_at is null`;
+    await endSessions(req.userId!);
     return { ok: true };
   });
 
@@ -108,14 +131,16 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   /** Changes your own password and signs you out on every device. */
-  app.post("/me/password", { preHandler: agentAuth(tokens) }, async (req, reply) => {
+  app.post("/me/password", { ...strict, preHandler: agentAuth(tokens) }, async (req, reply) => {
     const body = changePasswordSchema.parse(req.body);
     const [row] = await sql<{ password_hash: string }[]>`select password_hash from users where id = ${req.userId!}`;
     if (!row || !(await verifyPassword(body.currentPassword, row.password_hash))) throw forbidden("Your current password is wrong.");
+    const passwordHash = await hashPassword(body.newPassword);
     await sql.begin(async (tx) => {
-      await tx`update users set password_hash = ${await hashPassword(body.newPassword)} where id = ${req.userId!}`;
+      await tx`update users set password_hash = ${passwordHash} where id = ${req.userId!}`;
       await tx`delete from refresh_tokens where user_id = ${req.userId!}`;
     });
+    disconnectAgent(app.ctx.io, req.userId!);
     return reply.code(204).send();
   });
 }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { savedServer } from "@/lib/api";
+import { errorText, savedServer } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { colors } from "@/lib/format";
 
@@ -14,7 +14,7 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    savedServer().then((s) => setServer((cur) => cur || s.replace(/^https:\/\//, "")));
+    void savedServer().then((s) => setServer((cur) => cur || s.replace(/^https:\/\//, "")));
   }, []);
 
   async function submit() {
@@ -25,7 +25,7 @@ export default function Login() {
     try {
       await signIn(server, email.trim(), password);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Sign-in failed");
+      setError(errorText(e, "Sign-in failed"));
     } finally {
       setBusy(false);
     }
@@ -66,11 +66,11 @@ export default function Login() {
             textContentType="password"
             value={password}
             onChangeText={setPassword}
-            onSubmitEditing={submit}
+            onSubmitEditing={() => void submit()}
             returnKeyType="go"
           />
           {error && <Text style={styles.error}>{error}</Text>}
-          <Pressable style={[styles.button, busy && { opacity: 0.6 }]} onPress={submit} disabled={busy}>
+          <Pressable style={[styles.button, busy && { opacity: 0.6 }]} onPress={() => void submit()} disabled={busy}>
             {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Sign in</Text>}
           </Pressable>
           <Text style={styles.hint}>Use the address and account of your chat console (the address without /app).</Text>

@@ -1,29 +1,25 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import type { SiteDTO } from "@tc/shared";
 import { api } from "../api";
+import { useAction, useApi } from "../hooks";
 
 const parseDomains = (s: string) => s.split(/[\s,]+/).map((d) => d.trim()).filter(Boolean);
 
 export function SitesPage({ workspaceId, canAdmin }: { workspaceId: string; canAdmin: boolean }) {
-  const [sites, setSites] = useState<SiteDTO[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const { data, error, reload: load } = useApi<SiteDTO[]>(`/workspaces/${workspaceId}/sites`);
+  const sites = data ?? [];
+  const adding = useAction();
   const [name, setName] = useState("");
   const [domains, setDomains] = useState("");
 
-  const load = () => api<SiteDTO[]>(`/workspaces/${workspaceId}/sites`).then(setSites, (e) => setError(e.message));
-  useEffect(() => void load(), [workspaceId]);
-
-  async function create(e: FormEvent) {
+  function create(e: FormEvent) {
     e.preventDefault();
-    setError(null);
-    try {
+    void adding.run(async () => {
       await api(`/workspaces/${workspaceId}/sites`, { method: "POST", body: { name, allowedDomains: parseDomains(domains) } });
       setName("");
       setDomains("");
       load();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+    });
   }
 
   return (
@@ -42,7 +38,8 @@ export function SitesPage({ workspaceId, canAdmin }: { workspaceId: string; canA
             Allowed domains
             <input value={domains} onChange={(e) => setDomains(e.target.value)} placeholder="example.com, *.example.com" />
           </label>
-          <button>Add website</button>
+          {adding.message && <div className="error">{adding.message}</div>}
+          <button disabled={adding.busy}>Add website</button>
         </form>
       )}
     </section>
@@ -50,9 +47,10 @@ export function SitesPage({ workspaceId, canAdmin }: { workspaceId: string; canA
 }
 
 function SiteCard({ site, canAdmin, onChange }: { site: SiteDTO; canAdmin: boolean; onChange: () => void }) {
-  const [embed, setEmbed] = useState<string>("");
+  const details = useApi<{ embedCode: string }>(`/sites/${site.id}`);
+  const embed = details.data?.embedCode ?? "";
   const [domains, setDomains] = useState(site.allowedDomains.join(", "));
-  const [msg, setMsg] = useState<string | null>(null);
+  const { message: msg, busy, run } = useAction();
   const [look, setLook] = useState({
     title: site.settings.title ?? "Chat with us",
     greeting: site.settings.greeting ?? "Hi! How can we help you today?",
@@ -63,52 +61,55 @@ function SiteCard({ site, canAdmin, onChange }: { site: SiteDTO; canAdmin: boole
     position: site.settings.position ?? "right",
   });
 
-  async function saveLook() {
-    try {
+  const saveLook = () =>
+    run(async () => {
       await api(`/sites/${site.id}`, { method: "PATCH", body: { settings: look } });
-      setMsg("Chat appearance saved. Visitors see it on their next page load.");
       onChange();
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
-  }
+      return "Chat appearance saved. Visitors see it on their next page load.";
+    });
 
-  useEffect(() => {
-    api<{ embedCode: string }>(`/sites/${site.id}`).then((d) => setEmbed(d.embedCode));
-  }, [site.id, site.siteKey]);
-
-  async function saveDomains() {
-    try {
+  const saveDomains = () =>
+    run(async () => {
       await api(`/sites/${site.id}`, { method: "PATCH", body: { allowedDomains: parseDomains(domains) } });
-      setMsg("Saved");
       onChange();
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
+      return "Saved";
+    });
+
+  function rotate() {
+    if (!confirm("The current code stops working on every website using it. Continue?")) return;
+    void run(async () => {
+      await api(`/sites/${site.id}/rotate-key`, { method: "POST" });
+      details.reload();
+      onChange();
+      return "New key made. Paste the new code on your website.";
+    });
   }
 
-  async function rotate() {
-    if (!confirm("The current code stops working on every website using it. Continue?")) return;
-    await api(`/sites/${site.id}/rotate-key`, { method: "POST" });
-    onChange();
-  }
+  const copy = () =>
+    run(async () => {
+      try {
+        await navigator.clipboard.writeText(embed);
+      } catch {
+        // Not available without https, or not allowed by the browser.
+        return "Your browser didn't allow copying. Select the code and copy it by hand.";
+      }
+      return "Copied";
+    });
 
   return (
     <div className="card">
       <h2>{site.name}</h2>
       <div className="small muted">Install: paste this before &lt;/body&gt; on every page.</div>
-      <pre className="code">{embed}</pre>
-      <button className="secondary" onClick={() => navigator.clipboard.writeText(embed).then(() => setMsg("Copied"))}>
-        Copy code
-      </button>
+      <pre className="code">{embed || details.error || "Loading…"}</pre>
+      <button className="secondary" onClick={() => void copy()} disabled={!embed}>Copy code</button>
       <label>
         Allowed domains
         <input value={domains} onChange={(e) => setDomains(e.target.value)} disabled={!canAdmin} />
       </label>
       {canAdmin && (
         <div className="row">
-          <button onClick={saveDomains}>Save domains</button>
-          <button className="danger" onClick={rotate}>New key</button>
+          <button onClick={() => void saveDomains()} disabled={busy}>Save domains</button>
+          <button className="danger" onClick={rotate} disabled={busy}>New key</button>
         </div>
       )}
       <h3>Chat appearance</h3>
@@ -141,7 +142,7 @@ function SiteCard({ site, canAdmin, onChange }: { site: SiteDTO; canAdmin: boole
           </select>
         </label>
       </div>
-      {canAdmin && <button onClick={saveLook}>Save appearance</button>}
+      {canAdmin && <button onClick={() => void saveLook()} disabled={busy}>Save appearance</button>}
       {msg && <div className="small">{msg}</div>}
     </div>
   );

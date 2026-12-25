@@ -4,10 +4,20 @@ import { EVENTS, messageBodySchema } from "@tc/shared";
 import { z } from "zod";
 import { originAllowed } from "../lib/origin.js";
 import { HttpError } from "../lib/errors.js";
-import { endConversationByVisitor, getConversation, markRead, NAMESPACES, rooms } from "../services/chat.js";
+import { endConversationByVisitor, markRead, NAMESPACES, rooms } from "../services/chat.js";
 import { agentSend } from "../routes/conversations.js";
 import { visitorSend } from "../routes/widget.js";
-import { handoff } from "../ai/engine.js";
+import { requestHuman } from "../ai/engine.js";
+
+interface AgentSocketData {
+  userId: string;
+  workspaceIds: string[];
+}
+interface VisitorSocketData {
+  visitorId: string;
+  siteId: string;
+  workspaceId: string;
+}
 
 type Ack = (res: { ok: true; data?: unknown } | { ok: false; error: string }) => void;
 
@@ -16,6 +26,7 @@ const agentTypingSchema = z.object({ conversationId: z.string().uuid(), isTyping
 const agentReadSchema = z.object({ conversationId: z.string().uuid(), messageId: z.string().uuid() });
 const visitorSendSchema = z.object({ body: messageBodySchema, clientId: z.string().max(64).optional() });
 const visitorTypingSchema = z.object({ isTyping: z.boolean() });
+const emptySchema = z.looseObject({});
 const visitorReadSchema = z.object({ messageId: z.string().uuid() });
 
 /** Small per-socket limiter so one client cannot flood the server. */
@@ -32,7 +43,7 @@ function limiter(max: number, perMs: number) {
   };
 }
 
-function handler<T>(socket: Socket, schema: z.ZodType<T>, allow: () => boolean, fn: (data: T) => Promise<unknown>) {
+function handler<T>(log: FastifyInstance["log"], schema: z.ZodType<T>, allow: () => boolean, fn: (data: T) => Promise<unknown>) {
   return async (raw: unknown, ack?: Ack) => {
     const reply: Ack = typeof ack === "function" ? ack : () => {};
     if (!allow()) return reply({ ok: false, error: "Too many messages, slow down" });
@@ -43,11 +54,24 @@ function handler<T>(socket: Socket, schema: z.ZodType<T>, allow: () => boolean, 
       reply({ ok: true, data });
     } catch (err) {
       const message = err instanceof HttpError ? err.message : "Server error";
-      if (!(err instanceof HttpError)) socket.nsp.server.engine.emit("app_error", err);
+      if (!(err instanceof HttpError)) log.error(err);
       reply({ ok: false, error: message });
     }
   };
 }
+
+/** Lets a socket in when `check` finds nothing wrong with it. Anything unexpected (a bad token, mostly) keeps it out. */
+const gate = (check: (socket: Socket) => Promise<string | null>) => (socket: Socket, next: (err?: Error) => void) =>
+  void check(socket).then(
+    (problem) => next(problem ? new Error(problem) : undefined),
+    () => next(new Error("unauthorized")),
+  );
+
+/** Text from the handshake, which can hold anything. */
+const handshakeText = (socket: Socket, name: string): string => {
+  const value = (socket.handshake.auth as Record<string, unknown> | undefined)?.[name];
+  return typeof value === "string" ? value : "";
+};
 
 export function attachRealtime(app: FastifyInstance): IOServer {
   const { sql, tokens, config } = app.ctx;
@@ -57,64 +81,59 @@ export function attachRealtime(app: FastifyInstance): IOServer {
     cors: { origin: true, credentials: false },
     maxHttpBufferSize: 64 * 1024,
   });
-  io.engine.on("app_error", (err: unknown) => app.log.error(err));
 
   // ---------- Agents: admin console and mobile app ----------
   const agents = io.of(NAMESPACES.agent);
-  agents.use(async (socket, next) => {
-    try {
-      const token = String(socket.handshake.auth?.token ?? "");
-      const claims = await tokens.verifyAgent(token);
-      socket.data.userId = claims.sub;
+  agents.use(
+    gate(async (socket) => {
+      const claims = await tokens.verifyAgent(handshakeText(socket, "token"));
       // Load memberships before "connection" fires, so handlers are registered synchronously
       // and no event sent right after connecting is lost.
       const memberships = await sql<{ workspace_id: string }[]>`select workspace_id from memberships where user_id = ${claims.sub}`;
-      socket.data.workspaceIds = memberships.map((m) => m.workspace_id);
-      next();
-    } catch {
-      next(new Error("unauthorized"));
-    }
-  });
+      socket.data = { userId: claims.sub, workspaceIds: memberships.map((m) => m.workspace_id) } satisfies AgentSocketData;
+      return null;
+    }),
+  );
 
   agents.on("connection", (socket) => {
-    const userId: string = socket.data.userId;
-    const workspaceIds = new Set<string>(socket.data.workspaceIds);
-    for (const wid of workspaceIds) socket.join(rooms.workspace(wid));
+    const { userId, workspaceIds } = socket.data as AgentSocketData;
+    void socket.join([rooms.user(userId), ...workspaceIds.map(rooms.workspace)]);
     const allow = limiter(20, 10_000);
+    const allowTyping = limiter(20, 10_000);
 
-    async function convWorkspace(conversationId: string): Promise<string> {
-      const rows = await sql<{ workspace_id: string }[]>`
-        select s.workspace_id from conversations c join sites s on s.id = c.site_id where c.id = ${conversationId}`;
-      const wid = rows[0]?.workspace_id;
-      if (!wid || !workspaceIds.has(wid)) throw new HttpError(404, "Conversation not found");
-      return wid;
+    /** The conversation's workspace and visitor. Membership is checked every time, so a removed person loses access at once. */
+    async function openTo(conversationId: string): Promise<{ workspaceId: string; visitorId: string }> {
+      const [row] = await sql<{ workspace_id: string; visitor_id: string }[]>`
+        select s.workspace_id, c.visitor_id from conversations c join sites s on s.id = c.site_id
+        join memberships m on m.workspace_id = s.workspace_id and m.user_id = ${userId}
+        where c.id = ${conversationId}`;
+      if (!row) throw new HttpError(404, "Conversation not found");
+      return { workspaceId: row.workspace_id, visitorId: row.visitor_id };
     }
 
     socket.on(
       EVENTS.messageSend,
-      handler(socket, agentSendSchema, allow, async (d) => {
-        const wid = await convWorkspace(d.conversationId);
-        const res = await agentSend(app, wid, d.conversationId, userId, d.body, d.clientId);
+      handler(app.log, agentSendSchema, allow, async (d) => {
+        const { workspaceId } = await openTo(d.conversationId);
+        const res = await agentSend(app, workspaceId, d.conversationId, userId, d.body, d.clientId);
         return res.message;
       }),
     );
 
     socket.on(
       EVENTS.typing,
-      handler(socket, agentTypingSchema, allow, async (d) => {
-        await convWorkspace(d.conversationId);
-        const conv = await getConversation(sql, d.conversationId);
-        io.of(NAMESPACES.visitor).to(rooms.visitor(conv!.visitorId)).emit(EVENTS.typing, { isTyping: d.isTyping, from: "agent" });
+      handler(app.log, agentTypingSchema, allowTyping, async (d) => {
+        const { visitorId } = await openTo(d.conversationId);
+        io.of(NAMESPACES.visitor).to(rooms.visitor(visitorId)).emit(EVENTS.typing, { isTyping: d.isTyping, from: "agent" });
       }),
     );
 
     socket.on(
       EVENTS.messageRead,
-      handler(socket, agentReadSchema, allow, async (d) => {
-        await convWorkspace(d.conversationId);
+      handler(app.log, agentReadSchema, allow, async (d) => {
+        const { visitorId } = await openTo(d.conversationId);
         const ids = await markRead(sql, d.conversationId, "agent", d.messageId);
-        const conv = await getConversation(sql, d.conversationId);
-        if (ids.length) io.of(NAMESPACES.visitor).to(rooms.visitor(conv!.visitorId)).emit(EVENTS.messageRead, { messageIds: ids });
+        if (ids.length) io.of(NAMESPACES.visitor).to(rooms.visitor(visitorId)).emit(EVENTS.messageRead, { messageIds: ids });
         return { messageIds: ids };
       }),
     );
@@ -122,31 +141,27 @@ export function attachRealtime(app: FastifyInstance): IOServer {
 
   // ---------- Visitors: the website widget ----------
   const visitors = io.of(NAMESPACES.visitor);
-  visitors.use(async (socket, next) => {
-    try {
-      const siteKey = String(socket.handshake.auth?.siteKey ?? "");
-      const token = String(socket.handshake.auth?.token ?? "");
+  visitors.use(
+    gate(async (socket) => {
       const [site] = await sql<{ id: string; workspace_id: string; allowed_domains: string[] }[]>`
-        select id, workspace_id, allowed_domains from sites where site_key = ${siteKey}`;
-      if (!site) return next(new Error("unknown site"));
+        select id, workspace_id, allowed_domains from sites where site_key = ${handshakeText(socket, "siteKey")}`;
+      if (!site) return "unknown site";
       if (!originAllowed(socket.handshake.headers.origin, site.allowed_domains, config.WIDGET_ALLOW_LOCALHOST)) {
-        return next(new Error("origin not allowed"));
+        return "origin not allowed";
       }
-      const claims = await tokens.verifyVisitor(token);
-      if (claims.site !== site.id) return next(new Error("unauthorized"));
-      socket.data.visitorId = claims.sub;
-      socket.data.siteId = site.id;
-      socket.data.workspaceId = site.workspace_id;
-      next();
-    } catch {
-      next(new Error("unauthorized"));
-    }
-  });
+      const claims = await tokens.verifyVisitor(handshakeText(socket, "token"));
+      if (claims.site !== site.id) return "unauthorized";
+      socket.data = { visitorId: claims.sub, siteId: site.id, workspaceId: site.workspace_id } satisfies VisitorSocketData;
+      return null;
+    }),
+  );
 
   visitors.on("connection", (socket) => {
-    const { visitorId, siteId, workspaceId } = socket.data as { visitorId: string; siteId: string; workspaceId: string };
-    socket.join(rooms.visitor(visitorId));
+    const { visitorId, siteId, workspaceId } = socket.data as VisitorSocketData;
+    void socket.join(rooms.visitor(visitorId));
     const allow = limiter(10, 10_000);
+    // Counted apart from messages, so somebody who types fast can still send what they typed.
+    const allowTyping = limiter(20, 10_000);
 
     async function openConversationId(): Promise<string | undefined> {
       const rows = await sql<{ id: string }[]>`
@@ -156,7 +171,7 @@ export function attachRealtime(app: FastifyInstance): IOServer {
 
     socket.on(
       EVENTS.messageSend,
-      handler(socket, visitorSendSchema, allow, async (d) => {
+      handler(app.log, visitorSendSchema, allow, async (d) => {
         const res = await visitorSend(app, siteId, workspaceId, visitorId, d.body, d.clientId);
         return res;
       }),
@@ -164,7 +179,7 @@ export function attachRealtime(app: FastifyInstance): IOServer {
 
     socket.on(
       EVENTS.conversationEnd,
-      handler(socket, z.object({}).passthrough(), allow, async () => {
+      handler(app.log, emptySchema, allow, async () => {
         const conversationId = await endConversationByVisitor(io, sql, workspaceId, visitorId);
         return { conversationId };
       }),
@@ -172,18 +187,12 @@ export function attachRealtime(app: FastifyInstance): IOServer {
 
     socket.on(
       EVENTS.requestHuman,
-      handler(socket, z.object({}).passthrough(), allow, async () => {
-        const conversationId = await openConversationId();
-        if (!conversationId) return { status: "none" };
-        const conv = (await getConversation(sql, conversationId))!;
-        if (conv.status === "ai") await handoff(app, workspaceId, conv, "Visitor asked for a person", null, true, "visitor_request");
-        return { status: "waiting_human" };
-      }),
+      handler(app.log, emptySchema, allow, () => requestHuman(app, workspaceId, visitorId)),
     );
 
     socket.on(
       EVENTS.typing,
-      handler(socket, visitorTypingSchema, allow, async (d) => {
+      handler(app.log, visitorTypingSchema, allowTyping, async (d) => {
         const conversationId = await openConversationId();
         if (!conversationId) return;
         agents.to(rooms.workspace(workspaceId)).emit(EVENTS.typing, { conversationId, isTyping: d.isTyping, from: "visitor" });
@@ -192,7 +201,7 @@ export function attachRealtime(app: FastifyInstance): IOServer {
 
     socket.on(
       EVENTS.messageRead,
-      handler(socket, visitorReadSchema, allow, async (d) => {
+      handler(app.log, visitorReadSchema, allow, async (d) => {
         const conversationId = await openConversationId();
         if (!conversationId) return { messageIds: [] };
         const ids = await markRead(sql, conversationId, "visitor", d.messageId);

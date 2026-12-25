@@ -145,7 +145,7 @@ await api("PATCH", `/conversations/${c3.conversationId}`, { status: "human", ass
 await api("POST", `/conversations/${c3.conversationId}/messages`, { body: "Hi Tom, Sam here. I'm looking at it now. Which page shows the error?" }, samLogin.accessToken);
 
 // History for Analytics: 3 weeks of made-up chats.
-const topics = [["Website pricing", "website", "pricing"], ["Online shop", "online shop", "sales"], ["Opening hours", null, "other"], ["Mobile app quote", "mobile app", "sales"], ["Site error", "maintenance", "support"], ["Care plans", "maintenance", "pricing"], ["Job enquiry", null, "job"]] as const;
+const topics: [string, string | null, string][] = [["Website pricing", "website", "pricing"], ["Online shop", "online shop", "sales"], ["Opening hours", null, "other"], ["Mobile app quote", "mobile app", "sales"], ["Site error", "maintenance", "support"], ["Care plans", "maintenance", "pricing"], ["Job enquiry", null, "job"]] as const;
 const pages = ["https://brightside.example/", "https://brightside.example/pricing/", "https://brightside.example/services/websites/", "https://brightside.example/services/online-shops/", "https://brightside.example/contact/"];
 let seed = 7;
 const rnd = () => ((seed = (seed * 9301 + 49297) % 233280) / 233280);
@@ -164,7 +164,7 @@ for (let d = 21; d >= 1; d--) {
     const [c] = await sql<{ id: string }[]>`insert into conversations (site_id, visitor_id, status, created_at, last_message_at, closed_at, closed_by, handoff_kind, first_handoff_at, first_agent_reply_at, rating, entry_page, device, insights, insights_at)
       values (${site.id}, ${v!.id}, 'closed', ${at}, ${close}, ${close}, ${rnd() < 0.5 ? "visitor" : "system"}, ${handed ? (rnd() < 0.6 ? "visitor_request" : "ai_decision") : null},
         ${handed ? new Date(at.getTime() + 90_000) : null}, ${handed && rnd() < 0.85 ? new Date(at.getTime() + (90 + 30 + rnd() * 300) * 1000) : null},
-        ${rnd() < 0.4 ? (rnd() < 0.85 ? "good" : "bad") : null}, ${pages[Math.floor(rnd() * pages.length)]}, ${rnd() < 0.55 ? "mobile" : "desktop"}, ${sql.json(insights)}, ${close}) returning id`;
+        ${rnd() < 0.4 ? (rnd() < 0.85 ? "good" : "bad") : null}, ${pages[Math.floor(rnd() * pages.length)]!}, ${rnd() < 0.55 ? "mobile" : "desktop"}, ${sql.json(insights)}, ${close}) returning id`;
     await sql`insert into messages (conversation_id, sender_type, body, created_at) values (${c!.id}, 'visitor', ${`About ${tp.toLowerCase()}`}, ${at}), (${c!.id}, 'ai', 'Thanks for asking!', ${new Date(at.getTime() + 4000)})`;
     await sql`insert into ai_turns (conversation_id, site_id, question, kb_hits, latency_ms, outcome, created_at) values (${c!.id}, ${site.id}, ${`About ${tp.toLowerCase()}`}, ${rnd() < 0.2 ? 0 : 3}, ${1200 + Math.floor(rnd() * 1800)}, ${handed ? "handoff" : "answered"}, ${at})`;
     if (lead) await sql`insert into leads (site_id, conversation_id, visitor_id, name, email, notes, created_at) values (${site.id}, ${c!.id}, ${v!.id}, 'Visitor', ${`lead${d}${i}@example.com`}, ${tp}, ${at})`;

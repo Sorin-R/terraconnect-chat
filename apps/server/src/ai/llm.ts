@@ -21,6 +21,8 @@ export interface ChatRequest {
   model: string;
   messages: ChatMessage[];
   tools?: ToolDef[];
+  /** "none": the model must answer in words now, even though the conversation used tools before. */
+  toolChoice?: "none";
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
@@ -47,23 +49,31 @@ export class LlmError extends Error {
 
 const estimateTokens = (s: string) => Math.ceil(s.length / 4);
 
+const MAX_SSE_LINE = 1_000_000;
+
 async function* sseLines(res: Response): AsyncGenerator<string> {
   if (!res.body) return;
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    let idx: number;
-    while ((idx = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, idx).replace(/\r$/, "");
-      buf = buf.slice(idx + 1);
-      if (line.startsWith("data:")) yield line.slice(5).trim();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).replace(/\r$/, "");
+        buf = buf.slice(idx + 1);
+        if (line.startsWith("data:")) yield line.slice(5).trim();
+      }
+      if (buf.length > MAX_SSE_LINE) throw new LlmError("The provider sent something that isn't a chat stream");
     }
+    if (buf.startsWith("data:")) yield buf.slice(5).trim();
+  } finally {
+    // Also reached when the caller stops early or fails: close the connection instead of leaving it open.
+    await reader.cancel().catch(() => {});
   }
-  if (buf.startsWith("data:")) yield buf.slice(5).trim();
 }
 
 async function failure(res: Response): Promise<LlmError> {
@@ -78,12 +88,52 @@ async function failure(res: Response): Promise<LlmError> {
 
 function safeJson(s: string): Record<string, unknown> {
   try {
-    const v = JSON.parse(s || "{}");
-    return v && typeof v === "object" ? v : {};
+    const v: unknown = JSON.parse(s || "{}");
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
   } catch {
     return {};
   }
 }
+
+// ---------------- Settings some models refuse ----------------
+
+/**
+ * Newer "reasoning" models (Claude Opus 4.7 and later, Claude 5, OpenAI's o-series and GPT-5) answer 400 to a
+ * temperature, and OpenAI's want max_completion_tokens instead of max_tokens. New models appear all the time, so
+ * instead of a list of names we drop what a model complains about, try again, and remember it for the next call.
+ */
+interface Refused {
+  temperature?: boolean;
+  maxTokens?: boolean;
+}
+const refusals = new Map<string, Refused>();
+const MAX_REMEMBERED = 500;
+
+/** These models think before they answer, and that counts towards the limit: leave room, or the answer is cut off. */
+const THINKING_ROOM = 4000;
+
+async function post(conn: ProviderConn, path: string, headers: Record<string, string>, model: string, signal: AbortSignal | undefined, build: (refused: Refused) => object) {
+  const key = `${conn.baseUrl} ${model}`;
+  const refused: Refused = { ...refusals.get(key) };
+  for (;;) {
+    const res = await fetch(`${conn.baseUrl.replace(/\/$/, "")}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(build(refused)),
+      signal,
+    });
+    if (res.ok) return res;
+    const err = await failure(res);
+    if (err.status !== 400) throw err;
+    if (!refused.maxTokens && err.message.includes("max_completion_tokens")) refused.maxTokens = true;
+    else if (!refused.temperature && /temperature/i.test(err.message)) refused.temperature = true;
+    else throw err;
+    if (refusals.size >= MAX_REMEMBERED) refusals.clear();
+    refusals.set(key, { ...refused });
+  }
+}
+
+const tokenLimit = (req: ChatRequest, refused: Refused) => (req.maxTokens ?? 600) + (refused.temperature ? THINKING_ROOM : 0);
 
 // ---------------- OpenAI-compatible ----------------
 
@@ -103,25 +153,24 @@ function toOpenAiMessages(messages: ChatMessage[]) {
 
 async function openAiChat(conn: ProviderConn, req: ChatRequest): Promise<ChatResult> {
   const preset = presetFor(conn.kind);
-  const body: Record<string, unknown> = {
-    model: req.model,
-    messages: toOpenAiMessages(req.messages),
-    temperature: req.temperature ?? 0.3,
-    max_tokens: req.maxTokens ?? 600,
-    stream: true,
-  };
-  if (req.tools?.length && preset.tools) {
-    body.tools = req.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
-  }
-  if (conn.kind === "openai" || conn.kind === "openrouter" || conn.kind === "deepseek") body.stream_options = { include_usage: true };
-
-  const headers: Record<string, string> = { "content-type": "application/json", authorization: `Bearer ${conn.apiKey}` };
+  // Without the tools in the request the model can't call one; not every provider knows tool_choice "none".
+  const tools = preset.tools && req.toolChoice !== "none" ? (req.tools ?? []) : [];
+  const headers: Record<string, string> = { authorization: `Bearer ${conn.apiKey}` };
   if (conn.kind === "openrouter") {
     headers["HTTP-Referer"] = process.env.PUBLIC_URL ?? "https://github.com/Sorin-R/terraconnect-chat";
     headers["X-Title"] = "Terraconnect Chat";
   }
-  const res = await fetch(`${conn.baseUrl.replace(/\/$/, "")}/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), signal: req.signal });
-  if (!res.ok) throw await failure(res);
+  const res = await post(conn, "/chat/completions", headers, req.model, req.signal, (refused) => ({
+    model: req.model,
+    messages: toOpenAiMessages(req.messages),
+    ...(refused.temperature ? {} : { temperature: req.temperature ?? 0.3 }),
+    [refused.maxTokens ? "max_completion_tokens" : "max_tokens"]: tokenLimit(req, refused),
+    stream: true,
+    ...(tools.length
+      ? { tools: tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) }
+      : {}),
+    ...(["openai", "openrouter", "deepseek"].includes(conn.kind) ? { stream_options: { include_usage: true } } : {}),
+  }));
 
   let text = "";
   const calls = new Map<number, { id: string; name: string; args: string }>();
@@ -184,22 +233,21 @@ function toAnthropic(messages: ChatMessage[]) {
 
 async function anthropicChat(conn: ProviderConn, req: ChatRequest): Promise<ChatResult> {
   const { system, messages } = toAnthropic(req.messages);
-  const body: Record<string, unknown> = {
+  const res = await post(conn, "/messages", { "x-api-key": conn.apiKey, "anthropic-version": "2023-06-01" }, req.model, req.signal, (refused) => ({
     model: req.model,
-    system,
+    ...(system ? { system } : {}),
     messages,
-    max_tokens: req.maxTokens ?? 600,
-    temperature: req.temperature ?? 0.3,
+    max_tokens: tokenLimit(req, refused),
+    // The models without a temperature take an effort instead; "low" suits short, quick chat answers.
+    ...(refused.temperature ? { output_config: { effort: "low" } } : { temperature: Math.min(1, req.temperature ?? 0.3) }),
     stream: true,
-  };
-  if (req.tools?.length) body.tools = req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
-  const res = await fetch(`${conn.baseUrl.replace(/\/$/, "")}/messages`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-api-key": conn.apiKey, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify(body),
-    signal: req.signal,
-  });
-  if (!res.ok) throw await failure(res);
+    ...(req.tools?.length
+      ? {
+          tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })),
+          ...(req.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
+        }
+      : {}),
+  }));
 
   let text = "";
   const blocks = new Map<number, { id: string; name: string; json: string }>();
@@ -254,7 +302,10 @@ export async function embed(conn: ProviderConn, model: string, input: string[], 
     signal,
   });
   if (!res.ok) throw await failure(res);
-  const data = (await res.json()) as { data: { index: number; embedding: number[] }[]; usage?: { prompt_tokens?: number } };
-  const vectors = [...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
-  return { vectors, tokens: data.usage?.prompt_tokens ?? estimateTokens(input.join(" ")) };
+  const body = (await res.json()) as { data?: { index: number; embedding: number[] }[]; usage?: { prompt_tokens?: number } };
+  const vectors = [...(body.data ?? [])].sort((a, b) => a.index - b.index).map((d) => d.embedding);
+  if (vectors.length !== input.length || vectors.some((v) => !Array.isArray(v) || !v.length)) {
+    throw new LlmError(`The provider returned ${vectors.length} embeddings for ${input.length} texts`);
+  }
+  return { vectors, tokens: body.usage?.prompt_tokens ?? estimateTokens(input.join(" ")) };
 }

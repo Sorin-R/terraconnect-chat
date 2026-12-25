@@ -28,13 +28,17 @@ export interface PushMessage {
   priority: "high";
 }
 
-export type PushTransport = (messages: PushMessage[]) => Promise<{ status: "ok" | "error"; details?: { error?: string } }[]>;
+export interface PushTicket {
+  status: "ok" | "error";
+  details?: { error?: string };
+}
+export type PushTransport = (messages: PushMessage[]) => Promise<PushTicket[]>;
 
 const EXPO_URL = "https://exp.host/--/api/v2/push/send";
 
 export function expoTransport(accessToken?: string): PushTransport {
   return async (messages) => {
-    const tickets: { status: "ok" | "error"; details?: { error?: string } }[] = [];
+    const tickets: PushTicket[] = [];
     for (let i = 0; i < messages.length; i += 100) {
       const res = await fetch(EXPO_URL, {
         method: "POST",
@@ -46,17 +50,28 @@ export function expoTransport(accessToken?: string): PushTransport {
         body: JSON.stringify(messages.slice(i, i + 100)),
         signal: AbortSignal.timeout(15_000),
       });
-      const json = (await res.json()) as { data?: { status: "ok" | "error"; details?: { error?: string } }[] };
-      tickets.push(...(json.data ?? messages.slice(i, i + 100).map(() => ({ status: "error" as const }))));
+      if (!res.ok) throw new Error(`Expo push service returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
+      const { data } = (await res.json()) as { data?: PushTicket[] };
+      // One ticket per message, in order; pad if the service sent fewer.
+      tickets.push(...messages.slice(i, i + 100).map((_, k): PushTicket => data?.[k] ?? { status: "error" }));
     }
     return tickets;
   };
 }
 
+/** "HH:MM" in a time zone. One the server doesn't know (from an old phone) counts as London. */
+function clock(timeZone: string, now: Date): string {
+  const options = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const;
+  try {
+    return new Intl.DateTimeFormat("en-GB", { ...options, timeZone }).format(now).slice(0, 5);
+  } catch {
+    return new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "Europe/London" }).format(now).slice(0, 5);
+  }
+}
+
 export function inQuietHours(start: string | null, end: string | null, timezone: string, now = new Date()): boolean {
   if (!start || !end) return false;
-  const hm = new Intl.DateTimeFormat("en-GB", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
-  const cur = hm.slice(0, 5);
+  const cur = clock(timezone, now);
   const s = start.slice(0, 5);
   const e = end.slice(0, 5);
   return s <= e ? cur >= s && cur < e : cur >= s || cur < e;
@@ -93,7 +108,17 @@ export class PushService {
     private log: FastifyInstance["log"],
   ) {}
 
+  /** Alerts the right phones and returns how many messages went out. Never throws: a failed alert must not affect the chat. */
   async notify(ev: PushEvent): Promise<number> {
+    try {
+      return await this.send(ev);
+    } catch (err) {
+      this.log.warn({ err }, "push send failed");
+      return 0;
+    }
+  }
+
+  private async send(ev: PushEvent): Promise<number> {
     const recipients = await this.sql<Recipient[]>`
       select m.user_id, coalesce(p.mode, 'handoffs') as mode, p.quiet_start::text, p.quiet_end::text, coalesce(p.timezone, 'Europe/London') as timezone
       from memberships m left join notification_prefs p on p.user_id = m.user_id
@@ -113,15 +138,10 @@ export class PushService {
       categoryId: "message",
       priority: "high",
     }));
-    try {
-      const tickets = await this.transport(messages);
-      const dead = tickets.map((t, i) => (t.details?.error === "DeviceNotRegistered" ? messages[i]!.to : null)).filter((x): x is string => !!x);
-      if (dead.length) await this.sql`delete from devices where push_token = any(${dead})`;
-      return messages.length;
-    } catch (err) {
-      this.log.warn({ err }, "push send failed");
-      return 0;
-    }
+    const tickets = await this.transport(messages);
+    const dead = tickets.flatMap((t, i) => (t.details?.error === "DeviceNotRegistered" ? [messages[i]!.to] : []));
+    if (dead.length) await this.sql`delete from devices where push_token = any(${dead})`;
+    return messages.length;
   }
 
   /** Re-alert everyone when a chat handed to humans has had no agent reply for `afterMs`. */

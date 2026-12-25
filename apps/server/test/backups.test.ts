@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { mkdtempSync, utimesSync, writeFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -75,6 +75,18 @@ describe("backups", () => {
     const removed = await svc.prune();
     expect(removed.sort()).toEqual(["tc-chat-nightly-20261101-020000.dump", "tc-chat-nightly-20261102-020000.dump"]);
     expect(readdirSync(d)).toContain("tc-chat-manual-20261001-120000.dump");
+  });
+
+  it("a manual backup asked for during the nightly one is still made, and only the owner of the server can read them", async () => {
+    const d = mkdtempSync(join(tmpdir(), "tc-both-"));
+    writeFileSync(join(d, ".tc-chat-nightly-20200101-020000.dump.part"), "cut off");
+    utimesSync(join(d, ".tc-chat-nightly-20200101-020000.dump.part"), new Date("2020-01-01"), new Date("2020-01-01"));
+    const svc = new BackupService(d, TEST_DB, 14);
+    const [nightly, manual, again] = await Promise.all([svc.create("nightly"), svc.create("manual"), svc.create("manual")]);
+    expect([nightly.kind, manual.kind]).toEqual(["nightly", "manual"]);
+    expect(again.name).toBe(manual.name);
+    expect(readdirSync(d).sort()).toEqual([manual.name, nightly.name].sort());
+    expect(statSync(join(d, manual.name)).mode & 0o077).toBe(0);
   });
 
   it("knows when the nightly backup is due", async () => {

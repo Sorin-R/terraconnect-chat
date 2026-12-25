@@ -1,3 +1,12 @@
+{
+	servers {
+		# Who may tell us a visitor's address (X-Forwarded-For). Nobody by default: we see visitors directly. Behind
+		# another proxy (docker-compose.traefik.yml) it is that proxy; otherwise all visitors would look like one.
+		trusted_proxies static {$TRUSTED_PROXIES:127.0.0.1/32}
+		trusted_proxies_strict
+	}
+}
+
 {$CADDY_ADDRESS:localhost} {
 	encode gzip zstd
 
@@ -9,6 +18,9 @@
 		header @assets Cache-Control "public, max-age=31536000, immutable"
 		@pages not path /app/assets/*
 		header @pages Cache-Control "no-cache"
+		# The console runs only its own files, and no other website can show it inside a frame.
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss://{host}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+		header X-Frame-Options "DENY"
 		root * /srv
 		try_files {path} /app/index.html
 		file_server
@@ -22,6 +34,8 @@
 
 	header {
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
 		-Server
 	}
 }

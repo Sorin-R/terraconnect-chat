@@ -1,13 +1,13 @@
 {
   "name": "@tc/admin",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "echo 'no tests yet'"
+    "test": "vitest run"
   },
   "dependencies": {
     "@tc/shared": "workspace:*",
@@ -17,10 +17,13 @@
     "socket.io-client": "^4.8.4"
   },
   "devDependencies": {
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.3.0",
     "typescript": "^5.9.3",
-    "vite": "^8.4.2"
+    "vite": "^8.4.2",
+    "vitest": "^4.1.12"
   }
 }

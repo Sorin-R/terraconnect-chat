@@ -1,8 +1,8 @@
 import type { FastifyInstance } from "fastify";
-import { CONVERSATION_STATUSES, messageBodySchema, updateConversationSchema, type ConversationStatus } from "@tc/shared";
+import { CONVERSATION_STATUSES, messageBodySchema, updateConversationSchema } from "@tc/shared";
 import { z } from "zod";
-import { agentAuth, assertUuid, conversationWorkspace, requireWorkspaceRole } from "../lib/access.js";
-import { badRequest } from "../lib/errors.js";
+import { agentAuth, assertUuid, conversationWorkspace, requireWorkspaceRole, UUID_RE } from "../lib/access.js";
+import { badRequest, notFound } from "../lib/errors.js";
 import {
   broadcastConversation,
   broadcastMessage,
@@ -15,7 +15,11 @@ import {
 const listQuery = z.object({
   status: z.enum(CONVERSATION_STATUSES).optional(),
   siteId: z.string().uuid().optional(),
-  mine: z.coerce.boolean().optional(),
+  // Not z.coerce.boolean(): that turns the text "false" into true.
+  mine: z
+    .enum(["true", "false", "1", "0"])
+    .transform((v) => v === "true" || v === "1")
+    .optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
 
@@ -43,12 +47,15 @@ export async function conversationRoutes(app: FastifyInstance) {
     return rows.map(toConversationDTO);
   });
 
+  /** Newest 50 messages, or the 50 before a given one (?before= its id; a date also works, for older app versions). */
   app.get<{ Params: { id: string }; Querystring: { before?: string } }>("/conversations/:id/messages", async (req) => {
     assertUuid(req.params.id, "Conversation not found");
     const { workspaceId } = await conversationWorkspace(sql, req.params.id);
     await requireWorkspaceRole(sql, workspaceId, req.userId!, "agent");
     const before = req.query.before;
-    if (before && Number.isNaN(Date.parse(before))) throw badRequest("before must be a date");
+    if (before !== undefined && (typeof before !== "string" || (!UUID_RE.test(before) && Number.isNaN(Date.parse(before))))) {
+      throw badRequest("before must be a message id or a date");
+    }
     return listMessages(sql, req.params.id, before);
   });
 
@@ -73,14 +80,19 @@ export async function conversationRoutes(app: FastifyInstance) {
       const member = await sql`select 1 from memberships where workspace_id = ${workspaceId} and user_id = ${body.assigneeId}`;
       if (!member.length) throw badRequest("Assignee is not a member of this workspace");
     }
-    if (body.status !== undefined) {
-      await sql`update conversations set status = ${body.status}, closed_by = ${body.status === "closed" ? "agent" : null} where id = ${req.params.id}`;
+    const { status, excludeFromAnalytics, assigneeId } = body;
+    const changes = {
+      ...(status !== undefined ? { status, closed_by: status === "closed" ? "agent" : null } : {}),
+      ...(excludeFromAnalytics !== undefined ? { exclude_from_analytics: excludeFromAnalytics } : {}),
+      ...(assigneeId !== undefined ? { assignee_id: assigneeId } : {}),
+    };
+    if (Object.keys(changes).length) {
+      await sql`update conversations set ${sql(changes)}
+        ${status === "waiting_human" ? sql`, handoff_at = case when status = 'waiting_human' then handoff_at else now() end, realerted_at = null` : sql``}
+        where id = ${req.params.id}`;
     }
-    if (body.excludeFromAnalytics !== undefined) {
-      await sql`update conversations set exclude_from_analytics = ${body.excludeFromAnalytics} where id = ${req.params.id}`;
-    }
-    if (body.assigneeId !== undefined) await sql`update conversations set assignee_id = ${body.assigneeId} where id = ${req.params.id}`;
-    const conversation = (await getConversation(sql, req.params.id))!;
+    const conversation = await getConversation(sql, req.params.id);
+    if (!conversation) throw notFound("Conversation not found");
     broadcastConversation(app.ctx.io, workspaceId, conversation);
     return conversation;
   });
@@ -108,9 +120,8 @@ export async function agentSend(
         first_agent_reply_at = coalesce(first_agent_reply_at, now())
       where id = ${conversationId}`;
   }
-  const conversation = (await getConversation(sql, conversationId))!;
+  const conversation = await getConversation(sql, conversationId);
+  if (!conversation) throw notFound("Conversation not found");
   if (result.created) broadcastMessage(io, workspaceId, conversation, result.message);
   return { ...result, conversation };
 }
-
-export type { ConversationStatus };

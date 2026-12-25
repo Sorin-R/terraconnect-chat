@@ -4,6 +4,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -26,11 +29,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @tc/shared build
       - run: pnpm typecheck
+      - run: pnpm lint
+      - run: shellcheck -S warning install.sh update.sh
       - run: pnpm test
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/tc_test
-      - run: pnpm --filter @tc/admin build
-      - run: pnpm --filter @tc/widget build
+      - run: pnpm build
 
   mobile:
     runs-on: ubuntu-latest
@@ -46,4 +50,8 @@ jobs:
           cache-dependency-path: apps/mobile/package-lock.json
       - run: npm ci
       - run: npx tsc --noEmit
+      - run: npm test
+      - uses: pnpm/action-setup@v4
+      - run: pnpm install --frozen-lockfile && pnpm lint:mobile
+        working-directory: .
       - run: npx expo export --platform android --output-dir /tmp/expo-export

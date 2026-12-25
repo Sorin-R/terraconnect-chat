@@ -1,4 +1,7 @@
+import type { FastifyInstance } from "fastify";
 import type { Sql } from "../db/index.js";
+import { oneAtATime } from "../lib/background.js";
+import { errorMessage } from "../lib/errors.js";
 import type { SecretBox } from "../lib/crypto.js";
 import { getSiteAi, loadProvider, recordUsage } from "./config.js";
 import { embed } from "./llm.js";
@@ -21,9 +24,16 @@ export interface KbHit {
   score: number;
 }
 
+export const kbDeps = (app: FastifyInstance): KbDeps => ({
+  sql: app.ctx.sql,
+  box: app.ctx.box,
+  fetchOptions: { allowPrivate: app.ctx.config.CRAWL_ALLOW_PRIVATE },
+  log: (msg, err) => app.log.warn({ err }, msg),
+});
+
 const toVector = (v: number[]) => `[${v.join(",")}]`;
 
-async function embedder(deps: KbDeps, siteId: string) {
+async function embedder(deps: KbDeps, siteId: string, timeoutMs: number) {
   const cfg = await getSiteAi(deps.sql, siteId);
   if (!cfg.embeddingProviderId || !cfg.embeddingModel) return null;
   const conn = await loadProvider(deps.sql, deps.box, cfg.embeddingProviderId);
@@ -35,7 +45,7 @@ async function embedder(deps: KbDeps, siteId: string) {
       const out: number[][] = [];
       for (let i = 0; i < texts.length; i += 64) {
         const batch = texts.slice(i, i + 64);
-        const { vectors, tokens } = await embed(conn, model, batch);
+        const { vectors, tokens } = await embed(conn, model, batch, AbortSignal.timeout(timeoutMs));
         out.push(...vectors);
         await recordUsage(deps.sql, { siteId, kind: "embedding", providerKind: conn.kind, model, input: tokens, output: 0 });
       }
@@ -44,8 +54,32 @@ async function embedder(deps: KbDeps, siteId: string) {
   };
 }
 
-/** Fetch (for web pages), chunk, embed and store one knowledge source. Never throws: errors are saved on the source. */
+/**
+ * Fetch (for web pages), chunk, embed and store one knowledge source. Never throws: errors are saved on the source.
+ * Runs for the same source queue up, so an edit made during indexing is always the version that ends up stored.
+ */
 export async function indexSource(deps: KbDeps, sourceId: string): Promise<void> {
+  try {
+    await oneAtATime(`kb:${sourceId}`, () => indexNow(deps, sourceId));
+  } catch (err) {
+    deps.log?.(`indexing ${sourceId} failed`, err);
+  }
+}
+
+/** Indexes sources one after another without making the caller wait. */
+export function indexInBackground(deps: KbDeps, sourceIds: string[]): void {
+  void (async () => {
+    for (const id of sourceIds) await indexSource(deps, id);
+  })();
+}
+
+/** Picks up sources whose indexing was cut off by a restart. */
+export async function resumeIndexing(app: FastifyInstance): Promise<void> {
+  const rows = await app.ctx.sql<{ id: string }[]>`select id from kb_sources where status in ('pending', 'indexing') order by created_at`;
+  indexInBackground(kbDeps(app), rows.map((r) => r.id));
+}
+
+async function indexNow(deps: KbDeps, sourceId: string): Promise<void> {
   const { sql } = deps;
   const [src] = await sql<{ id: string; site_id: string; kind: "text" | "qa" | "url" | "file"; title: string; url: string | null; content: string | null }[]>`
     update kb_sources set status = 'indexing', error = null where id = ${sourceId}
@@ -67,7 +101,7 @@ export async function indexSource(deps: KbDeps, sourceId: string): Promise<void>
       if (pageTitle && (title === src.url || !title)) title = pageTitle;
       chunks = chunkText(`${title}\n${src.url}\n\n${text}`);
     }
-    const emb = await embedder(deps, src.site_id);
+    const emb = await embedder(deps, src.site_id, 60_000);
     const vectors = emb ? await emb.run(chunks) : null;
     await sql.begin(async (tx) => {
       await tx`delete from kb_chunks where source_id = ${src.id}`;
@@ -80,7 +114,7 @@ export async function indexSource(deps: KbDeps, sourceId: string): Promise<void>
     });
   } catch (err) {
     deps.log?.(`indexing ${sourceId} failed`, err);
-    await sql`update kb_sources set status = 'error', error = ${(err as Error).message.slice(0, 500)} where id = ${sourceId}`;
+    await sql`update kb_sources set status = 'error', error = ${errorMessage(err).slice(0, 500)} where id = ${sourceId}`;
   }
 }
 
@@ -108,14 +142,15 @@ export async function searchKb(deps: KbDeps, siteId: string, query: string, k = 
         order by ts_rank_cd(c.tsv, to_tsquery('english', ${orQuery(q)})) desc limit 20`;
   let semantic: R[] = [];
   try {
-    const emb = await embedder(deps, siteId);
+    const emb = await embedder(deps, siteId, 10_000); // a visitor is waiting
     if (emb) {
       const [vec] = await emb.run([q]);
+      if (!vec) throw new Error("no embedding returned");
       semantic = await sql<R[]>`
         select c.id, c.source_id, s.title, s.url, c.content, c.priority
         from kb_chunks c join kb_sources s on s.id = c.source_id
         where c.site_id = ${siteId} and c.embedding_model = ${emb.model} and c.embedding is not null
-        order by c.embedding <=> ${toVector(vec!)}::vector limit 20`;
+        order by c.embedding <=> ${toVector(vec)}::vector limit 20`;
     }
   } catch (err) {
     deps.log?.("semantic search failed, using keywords only", err);

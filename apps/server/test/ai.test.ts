@@ -5,6 +5,8 @@ import { EVENTS } from "@tc/shared";
 import type { Sql } from "../src/db/index.js";
 import { waitForAiIdle } from "../src/ai/engine.js";
 import { auth, registerOwner, setup } from "./helpers.js";
+import { extractInsights } from "../src/ai/insights.js";
+import { resumeIndexing } from "../src/ai/kb.js";
 import { startMockLlm, type MockLlm } from "./mock-llm.js";
 
 let app: FastifyInstance;
@@ -222,6 +224,57 @@ describe("AI answers", () => {
     expect(res.json().status).toBe("ai");
   });
 
+  it("works with models that refuse the classic settings, and remembers it", async () => {
+    await setAi({ model: "reasoning-1" });
+    mock.openaiQueue.push({ text: "First." }, { text: "Second." });
+    const before = mock.requests.length;
+    expect((await newVisitorMessage("one")).messages.at(-1)!.body).toBe("First.");
+    expect((await newVisitorMessage("two")).messages.at(-1)!.body).toBe("Second.");
+    const bodies = mock.requests.slice(before).filter((x) => x.path === "openai").map((x) => x.body);
+    // max_tokens refused, temperature refused, accepted; then straight to the accepted form.
+    expect(bodies).toHaveLength(4);
+    expect(bodies[3]).toMatchObject({ max_completion_tokens: 4300 });
+    expect(bodies[3]).not.toHaveProperty("temperature");
+    expect(bodies[3]).not.toHaveProperty("max_tokens");
+
+    await setAi({ providerId: claudeId, model: "claude-new-1" });
+    mock.anthropicQueue.push({ text: "From the new Claude." });
+    expect((await newVisitorMessage("three")).messages.at(-1)!.body).toBe("From the new Claude.");
+    const claude = mock.requests.filter((x) => x.path === "anthropic").at(-1)!.body;
+    expect(claude).toMatchObject({ output_config: { effort: "low" }, max_tokens: 4300 });
+    expect(claude).not.toHaveProperty("temperature");
+    await setAi();
+  });
+
+  it("makes the model answer in words after too many tool calls", async () => {
+    for (let i = 0; i < 3; i++) mock.openaiQueue.push({ tool: { name: "search_knowledge", args: { query: "price" } }, text: i ? undefined : "Let me check." });
+    mock.openaiQueue.push({ text: "It starts at £35." });
+    const r = await newVisitorMessage("price?");
+    expect(r.messages.at(-1)!.body).toBe("Let me check.\n\nIt starts at £35.");
+    expect(mock.requests.filter((x) => x.path === "openai").at(-1)!.body.tools).toBeUndefined();
+  });
+
+  it("an empty answer goes to a person instead of leaving the visitor waiting", async () => {
+    mock.openaiQueue.push({ text: "" });
+    const r = await newVisitorMessage("Hello??");
+    expect(r.conv.status).toBe("waiting_human");
+    expect(r.messages.at(-1)!.sender_type).toBe("system");
+  });
+
+  it("keeps quiet when a team member answers while the AI is still writing", async () => {
+    let finish = () => {};
+    mock.openaiQueue.push({ text: "Too late.", after: new Promise<void>((r) => (finish = r)) });
+    const session = (await app.inject({ method: "POST", url: `/widget/${site.siteKey}/session`, headers: { origin: ORIGIN }, payload: {} })).json();
+    const { conversationId } = (
+      await app.inject({ method: "POST", url: `/widget/${site.siteKey}/messages`, headers: { origin: ORIGIN, ...auth(session.visitorToken) }, payload: { body: "Hi" } })
+    ).json();
+    await post(`/conversations/${conversationId}/messages`, { body: "Sam here, I can help." });
+    finish();
+    await waitForAiIdle(conversationId);
+    const rows = await sql<{ sender_type: string }[]>`select sender_type from messages where conversation_id = ${conversationId} order by created_at`;
+    expect(rows.map((m) => m.sender_type)).toEqual(["visitor", "agent"]);
+  });
+
   it("the test chat previews an answer without saving anything", async () => {
     const before = await sql`select count(*)::int as n from messages`;
     mock.openaiQueue.push({ text: "Preview answer." });
@@ -245,6 +298,56 @@ describe("AI answers", () => {
   });
 });
 
+describe("background AI work", () => {
+  it("indexes the last version when an entry is edited while it is being indexed", async () => {
+    const created = (await post(`/sites/${site.id}/kb/sources`, { kind: "text", title: "Hours", content: "We open at nine in the morning." })).json();
+    const id: string = created.ids[0];
+    await Promise.all(
+      ["ten", "eleven", "noon"].map((hour) =>
+        app.inject({ method: "PATCH", url: `/kb/sources/${id}`, headers: auth(owner.accessToken), payload: { title: "Hours", content: `We open at ${hour}.` } }),
+      ),
+    );
+    const upToDate = () => sql`
+      select 1 from kb_sources s join kb_chunks c on c.source_id = s.id
+      where s.id = ${id} and s.status = 'ready' and s.chunk_count = 1 and position(s.content in c.content) > 0`;
+    await waitFor(async () => (await upToDate()).length === 1);
+    await new Promise((r) => setTimeout(r, 200)); // a late run must not put an older version back
+    expect(await upToDate()).toHaveLength(1);
+  });
+
+  it("picks up indexing that a restart cut off", async () => {
+    const [stuck] = await sql<{ id: string }[]>`
+      insert into kb_sources (site_id, kind, title, content, status) values (${site.id}, 'text', 'Parking', 'Free parking behind the building.', 'indexing') returning id`;
+    await resumeIndexing(app);
+    await waitFor(async () => (await sql`select 1 from kb_sources where id = ${stuck!.id} and status = 'ready' and chunk_count = 1`).length > 0);
+  });
+
+  it("tries the summary of a chat once more after an error, then gives up", async () => {
+    mock.openaiQueue.push({ text: "Hello." });
+    const r = await newVisitorMessage("just looking around");
+    mock.openaiQueue.push({ status: 500 }, { status: 500 });
+    const model = async () => (await sql<{ insights_model: string }[]>`select insights_model from conversations where id = ${r.conversationId}`)[0]!.insights_model;
+    await extractInsights(app, r.conversationId);
+    expect(await model()).toBe("retry:error");
+    await extractInsights(app, r.conversationId);
+    expect(await model()).toBe("skipped:error");
+  });
+});
+
+describe("provider addresses", () => {
+  it("can't point at the server's own network when anybody may sign up", async () => {
+    const { config } = app.ctx;
+    const before = config.ALLOW_SIGNUP;
+    config.ALLOW_SIGNUP = true;
+    try {
+      const res = await post(`/workspaces/${owner.workspaceId}/llm-providers`, { kind: "custom", baseUrl: "http://169.254.169.254/v1", apiKey: "sk-test-00000000" });
+      expect(res.statusCode).toBe(400);
+    } finally {
+      config.ALLOW_SIGNUP = before;
+    }
+  });
+});
+
 describe("realtime with AI", () => {
   let base: string;
   const sockets: Socket[] = [];
@@ -260,7 +363,7 @@ describe("realtime with AI", () => {
     const visitor = connect(`${base}/visitor`, { auth: { siteKey: site.siteKey, token: session.visitorToken }, transports: ["websocket"], extraHeaders: { origin: ORIGIN } });
     const agent = connect(`${base}/agent`, { auth: { token: owner.accessToken }, transports: ["websocket"] });
     sockets.push(visitor, agent);
-    await Promise.all([new Promise((r) => visitor.on("connect", r)), new Promise((r) => agent.on("connect", r))]);
+    await Promise.all([new Promise<void>((r) => visitor.on("connect", r)), new Promise<void>((r) => agent.on("connect", r))]);
 
     const deltas: string[] = [];
     visitor.on(EVENTS.aiDelta, (d: { delta: string }) => deltas.push(d.delta));
@@ -274,5 +377,27 @@ describe("realtime with AI", () => {
     const ack = await visitor.emitWithAck(EVENTS.requestHuman, {});
     expect(ack).toEqual({ ok: true, data: { status: "waiting_human" } });
     expect((await handoff).reason).toBe("Visitor asked for a person");
+  });
+
+  it("takes back a half-streamed answer when another model has to start over", async () => {
+    const session = (await app.inject({ method: "POST", url: `/widget/${site.siteKey}/session`, headers: { origin: ORIGIN }, payload: {} })).json();
+    const visitor = connect(`${base}/visitor`, { auth: { siteKey: site.siteKey, token: session.visitorToken }, transports: ["websocket"], extraHeaders: { origin: ORIGIN }, forceNew: true });
+    sockets.push(visitor);
+    await new Promise<void>((r) => visitor.on("connect", r));
+    const events: { streamId: string; delta?: string; messageId?: string | null }[] = [];
+    visitor.on(EVENTS.aiDelta, (d) => events.push(d));
+    visitor.on(EVENTS.aiDone, (d) => events.push(d));
+    await setAi({ fallbacks: [{ providerId: claudeId, model: "claude-test" }] });
+    mock.openaiQueue.push({ breaksAfter: "Half an ans" });
+    mock.anthropicQueue.push({ text: "The whole answer." });
+    await visitor.emitWithAck(EVENTS.messageSend, { body: "Hello?" });
+    await waitFor(async () => events.some((e) => e.messageId));
+    const [first, dropped, second, stored] = events;
+    expect(first).toMatchObject({ delta: "Half an ans" });
+    expect(dropped).toEqual({ streamId: first!.streamId, messageId: null });
+    expect(second).toMatchObject({ delta: "The whole answer." });
+    expect(second!.streamId).not.toBe(first!.streamId);
+    expect(stored).toMatchObject({ streamId: second!.streamId, messageId: expect.any(String) });
+    await setAi();
   });
 });

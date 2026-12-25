@@ -2,5 +2,8 @@ packages:
   - "apps/server"
   - "apps/admin"
   - "packages/*"
+# Security fixes that the packages asking for these have not picked up yet.
+overrides:
+  ws: ">=8.23.0"
 onlyBuiltDependencies:
   - esbuild

@@ -1,11 +1,13 @@
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, AppState, FlatList, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { api, newClientId } from "@/lib/api";
+import { api, errorText, newClientId } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { clockTime, colors, dayLabel, initials, STATUS_LABEL, visitorLabel } from "@/lib/format";
 import { useInbox } from "@/lib/inbox";
+import { typingSignal } from "@/lib/live";
+import { catchUp, mergeMessages, PAGE } from "@/lib/messages";
 import { setOpenConversation } from "@/lib/push";
 import type { ConversationDTO, ConversationStatus, MessageDTO } from "@/lib/types";
 
@@ -15,70 +17,72 @@ export default function Chat() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const insets = useSafeAreaInsets();
   const { me } = useAuth();
-  const inbox = useInbox();
-  const fromList = inbox.conversations.find((c) => c.id === id);
+  const { conversations, typing: typingIn, upsert, markSeen, send: sendMessage, sendTyping, subscribe } = useInbox();
+  const fromList = conversations.find((c) => c.id === id);
   const [conv, setConv] = useState<ConversationDTO | undefined>(fromList);
   const [messages, setMessages] = useState<MessageDTO[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [olderDone, setOlderDone] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
-  const typingSent = useRef(false);
-  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [inFront, setInFront] = useState(AppState.currentState === "active");
+  const loadingOlder = useRef(false);
   const myId = me?.user.id;
 
   useEffect(() => {
     if (fromList) setConv((c) => ({ ...c, ...fromList }));
   }, [fromList]);
 
-  // Load the latest page, and the conversation itself when we came from a notification.
   useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const [msgs, details] = await Promise.all([
-          api<MessageDTO[]>(`/conversations/${id}/messages`),
-          fromList ? null : api<{ conversation: ConversationDTO }>(`/conversations/${id}`),
-        ]);
-        if (!alive) return;
-        setMessages(msgs);
-        setOlderDone(msgs.length < 50);
-        if (details) setConv(details.conversation);
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+    const sub = AppState.addEventListener("change", (s) => setInFront(s === "active"));
+    return () => sub.remove();
+  }, []);
 
-  const lastVisitorId = useMemo(() => [...messages].reverse().find((m) => m.senderType === "visitor")?.id, [messages]);
+  /** Gets the newest messages, and the conversation itself: we may come from a notification. Keeps what is already here. */
+  const load = useCallback(async () => {
+    try {
+      const [rows, details] = await Promise.all([
+        api<MessageDTO[]>(`/conversations/${id}/messages`),
+        api<{ conversation: ConversationDTO }>(`/conversations/${id}`),
+      ]);
+      setMessages((prev) => {
+        const { messages: next, gap } = catchUp(prev, rows);
+        if (gap || !prev.some((m) => !m.pending)) setOlderDone(rows.length < PAGE);
+        return next;
+      });
+      setConv((c) => ({ ...c, ...details.conversation }));
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(errorText(e, "Could not load this chat."));
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+  useEffect(() => void load(), [load]);
+
+  const lastVisitorId = useMemo(() => messages.findLast((m) => m.senderType === "visitor")?.id, [messages]);
 
   // While this chat is on screen: no banners for it, and visitor messages are marked read.
   useFocusEffect(
     useCallback(() => {
+      if (!inFront) return;
       setOpenConversation(id);
-      inbox.markSeen(id, lastVisitorId);
+      markSeen(id, lastVisitorId);
       return () => {
         setOpenConversation(null);
-        inbox.markSeen("");
+        markSeen(null);
       };
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [id, lastVisitorId]),
+    }, [id, lastVisitorId, inFront, markSeen]),
   );
 
   useEffect(
     () =>
-      inbox.subscribe((e) => {
+      subscribe((e) => {
+        if (e.type === "catchUp") void load();
         if (e.type === "message" && e.conversation.id === id) {
           setConv((c) => ({ ...c, ...e.conversation }));
-          setMessages((prev) => {
-            const i = prev.findIndex((m) => m.id === e.message.id || (e.message.clientId && m.clientId === e.message.clientId));
-            if (i >= 0) return prev.map((m, j) => (j === i ? e.message : m));
-            return [...prev, e.message];
-          });
+          setMessages((prev) => mergeMessages(prev, [e.message]));
         }
         if (e.type === "read" && e.conversationId === id) {
           const ids = new Set(e.messageIds);
@@ -86,38 +90,40 @@ export default function Chat() {
           setMessages((prev) => prev.map((m) => (ids.has(m.id) && !m.readAt ? { ...m, readAt: now } : m)));
         }
       }),
-    [id, inbox],
+    [id, subscribe, load],
   );
 
   async function loadOlder() {
-    if (olderDone || loading || !messages[0]) return;
-    const older = await api<MessageDTO[]>(`/conversations/${id}/messages?before=${encodeURIComponent(messages[0].createdAt)}`).catch(() => []);
-    if (older.length < 50) setOlderDone(true);
-    setMessages((prev) => [...older.filter((o) => !prev.some((p) => p.id === o.id)), ...prev]);
+    const oldest = messages.find((m) => !m.pending);
+    if (olderDone || loading || loadingOlder.current || !oldest) return;
+    loadingOlder.current = true;
+    try {
+      const older = await api<MessageDTO[]>(`/conversations/${id}/messages?before=${oldest.id}`);
+      if (older.length < PAGE) setOlderDone(true);
+      setMessages((prev) => mergeMessages(prev, older));
+    } catch {
+      /* no connection: scrolling up again asks again */
+    } finally {
+      loadingOlder.current = false;
+    }
   }
+
+  const typing = useMemo(() => typingSignal((isTyping) => sendTyping(id, isTyping)), [id, sendTyping]);
+  useEffect(() => () => typing.stop(), [typing]);
 
   function onType(text: string) {
     setDraft(text);
-    if (!typingSent.current && text) {
-      typingSent.current = true;
-      inbox.sendTyping(id, true);
-    }
-    if (typingTimer.current) clearTimeout(typingTimer.current);
-    typingTimer.current = setTimeout(() => {
-      typingSent.current = false;
-      inbox.sendTyping(id, false);
-    }, 3000);
+    if (text) typing.keyPressed();
+    else typing.stop();
   }
 
   async function deliver(body: string, clientId: string) {
     try {
-      const saved = await inbox.send(id, body, clientId);
-      setMessages((prev) => {
-        const withoutDup = prev.filter((m) => m.id !== saved.id || m.clientId === clientId);
-        return withoutDup.map((m) => (m.clientId === clientId ? saved : m));
-      });
-    } catch {
-      setMessages((prev) => prev.map((m) => (m.clientId === clientId ? { ...m, pending: "failed" } : m)));
+      const saved = await sendMessage(id, body, clientId);
+      setMessages((prev) => mergeMessages(prev, [{ ...saved, clientId }]));
+    } catch (e) {
+      // It may have arrived after all, with the answer lost: then it is no longer waiting here.
+      setMessages((prev) => prev.map((m) => (m.clientId === clientId && m.pending ? { ...m, pending: "failed", problem: errorText(e) } : m)));
     }
   }
 
@@ -125,8 +131,7 @@ export default function Chat() {
     const body = draft.trim();
     if (!body) return;
     setDraft("");
-    typingSent.current = false;
-    inbox.sendTyping(id, false);
+    typing.stop();
     const clientId = newClientId();
     const optimistic: MessageDTO = {
       id: `local-${clientId}`,
@@ -140,21 +145,23 @@ export default function Chat() {
       pending: "sending",
     };
     setMessages((prev) => [...prev, optimistic]);
-    deliver(body, clientId);
+    void deliver(body, clientId);
   }
 
   function retry(m: MessageDTO) {
     if (!m.clientId) return;
     setMessages((prev) => prev.map((x) => (x.clientId === m.clientId ? { ...x, pending: "sending" } : x)));
-    deliver(m.body, m.clientId);
+    void deliver(m.body, m.clientId);
   }
 
   async function update(patch: { status?: ConversationStatus; assigneeId?: string | null }) {
     setBusy(true);
     try {
       const c = await api<ConversationDTO>(`/conversations/${id}`, { method: "PATCH", body: patch });
-      setConv(c);
-      inbox.upsert(c);
+      setConv((old) => ({ ...old, ...c }));
+      upsert(c);
+    } catch (e) {
+      Alert.alert("Not changed", errorText(e));
     } finally {
       setBusy(false);
     }
@@ -174,7 +181,7 @@ export default function Chat() {
   }, [messages]);
 
   const name = conv ? visitorLabel(conv) : "Chat";
-  const isTyping = !!inbox.typing[id];
+  const isTyping = !!typingIn[id];
   const status = conv?.status;
   const mine = conv?.assigneeId === myId;
 
@@ -202,15 +209,15 @@ export default function Chat() {
       {conv && (
         <View style={styles.actions}>
           {(status === "ai" || status === "waiting_human" || (status === "human" && !mine)) && (
-            <Action label="Take over" primary disabled={busy} onPress={() => update({ status: "human", assigneeId: myId })} />
+            <Action label="Take over" primary disabled={busy} onPress={() => void update({ status: "human", assigneeId: myId })} />
           )}
           {(status === "human" || status === "waiting_human") && (
-            <Action label="Hand back to AI" disabled={busy} onPress={() => update({ status: "ai", assigneeId: null })} />
+            <Action label="Hand back to AI" disabled={busy} onPress={() => void update({ status: "ai", assigneeId: null })} />
           )}
           {status !== "closed" ? (
-            <Action label="Close" disabled={busy} onPress={() => update({ status: "closed" })} />
+            <Action label="Close" disabled={busy} onPress={() => void update({ status: "closed" })} />
           ) : (
-            <Action label="Reopen" disabled={busy} onPress={() => update({ status: "human", assigneeId: myId })} />
+            <Action label="Reopen" disabled={busy} onPress={() => void update({ status: "human", assigneeId: myId })} />
           )}
         </View>
       )}
@@ -222,6 +229,12 @@ export default function Chat() {
         </View>
       ) : null}
 
+      {loadError && (
+        <Pressable onPress={() => void load()}>
+          <Text style={styles.problem}>{loadError} Tap to try again.</Text>
+        </Pressable>
+      )}
+
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding" keyboardVerticalOffset={Platform.OS === "ios" ? 0 : insets.bottom}>
         {loading ? (
           <ActivityIndicator style={{ flex: 1 }} color={colors.header} />
@@ -232,7 +245,7 @@ export default function Chat() {
             style={{ backgroundColor: colors.chatBg }}
             contentContainerStyle={{ paddingVertical: 8 }}
             keyExtractor={(r) => (r.kind === "msg" ? r.m.id : r.id)}
-            onEndReached={loadOlder}
+            onEndReached={() => void loadOlder()}
             onEndReachedThreshold={0.3}
             renderItem={({ item }) =>
               item.kind === "day" ? (
@@ -298,7 +311,7 @@ function Bubble({ m, myId, onRetry }: { m: MessageDTO; myId?: string; onRetry: (
         <Text style={styles.metaTime}>{clockTime(m.createdAt)}</Text>
         {outgoing && <Ticks m={m} />}
       </View>
-      {m.pending === "failed" && <Text style={styles.failed}>Not sent. Tap to retry.</Text>}
+      {m.pending === "failed" && <Text style={styles.failed}>Not sent. {m.problem ?? ""} Tap to retry.</Text>}
     </Pressable>
   );
 }
@@ -324,6 +337,7 @@ const styles = StyleSheet.create({
   action: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: 16, borderWidth: 1, borderColor: colors.header },
   actionPrimary: { backgroundColor: colors.header },
   actionText: { color: colors.header, fontWeight: "600", fontSize: 13 },
+  problem: { backgroundColor: "#fff4ce", color: "#5c4a00", padding: 8, textAlign: "center", fontSize: 13 },
   handoff: { backgroundColor: "#fff4ce", padding: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#e8d68c" },
   handoffTitle: { fontWeight: "700", color: "#5c4a00", fontSize: 12, marginBottom: 2 },
   handoffText: { color: "#5c4a00", fontSize: 13 },

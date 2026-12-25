@@ -1,7 +1,7 @@
 {
   "name": "terraconnect-chat",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "packageManager": "pnpm@10.28.0",
   "scripts": {
     "dev:server": "pnpm --filter @tc/server dev",
@@ -9,7 +9,15 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "migrate": "pnpm --filter @tc/server migrate"
+    "migrate": "pnpm --filter @tc/server migrate",
+    "lint": "eslint . --ignore-pattern \"apps/mobile/**\"",
+    "lint:mobile": "eslint apps/mobile"
   },
-  "license": "AGPL-3.0-only"
+  "license": "AGPL-3.0-only",
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "typescript-eslint": "^8.77.0"
+  }
 }

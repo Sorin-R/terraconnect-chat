@@ -1,7 +1,7 @@
 import Constants from "expo-constants";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
-import { api, getServer } from "@/lib/api";
+import { api, errorText, getServer } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { colors } from "@/lib/format";
 import { isLockEnabled, setLockEnabled } from "@/lib/lock";
@@ -20,6 +20,7 @@ const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 export default function Settings() {
   const { me, workspaceId, setWorkspaceId, signOut } = useAuth();
   const [prefs, setPrefs] = useState<NotificationPrefs | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [quiet, setQuiet] = useState(false);
   const [start, setStart] = useState("22:00");
   const [end, setEnd] = useState("07:00");
@@ -28,16 +29,24 @@ export default function Settings() {
   const [lock, setLock] = useState(false);
   const [pushStatus, setPushStatus] = useState<string>("Checking…");
 
-  useEffect(() => {
-    api<NotificationPrefs>("/me/notifications").then((p) => {
+  const loadPrefs = useCallback(async () => {
+    setLoadError(null);
+    try {
+      const p = await api<NotificationPrefs>("/me/notifications");
       setPrefs(p);
       setQuiet(!!(p.quietStart && p.quietEnd));
       if (p.quietStart) setStart(p.quietStart);
       if (p.quietEnd) setEnd(p.quietEnd);
-    });
-    isLockEnabled().then(setLock);
-    registerPush().then((r) => setPushStatus(r.ok ? "This phone gets notifications." : r.reason));
+    } catch (e) {
+      setLoadError(errorText(e));
+    }
   }, []);
+
+  useEffect(() => {
+    void loadPrefs();
+    void isLockEnabled().then(setLock);
+    void registerPush().then((r) => setPushStatus(r.ok ? "This phone gets notifications." : r.reason));
+  }, [loadPrefs]);
 
   async function save(next: Partial<NotificationPrefs> & { quietOn?: boolean } = {}) {
     if (!prefs) return;
@@ -55,27 +64,36 @@ export default function Settings() {
       setPrefs({ ...prefs, ...(await api<NotificationPrefs>("/me/notifications", { method: "PUT", body })) });
       setNote("Saved");
     } catch (e) {
-      setNote(e instanceof Error ? e.message : "Not saved");
+      setNote(errorText(e, "Not saved"));
+      setQuiet(!!(prefs.quietStart && prefs.quietEnd)); // show what is really set
     } finally {
       setSaving(false);
     }
   }
 
   async function toggleLock(on: boolean) {
-    const err = await setLockEnabled(on);
-    if (err) Alert.alert("App lock", err);
-    else setLock(on);
+    try {
+      const err = await setLockEnabled(on);
+      if (err) Alert.alert("App lock", err);
+      else setLock(on);
+    } catch (e) {
+      Alert.alert("App lock", errorText(e));
+    }
   }
 
   return (
     <ScrollView style={styles.page} contentContainerStyle={{ paddingBottom: 40 }}>
       <Text style={styles.heading}>Notify me about</Text>
       <View style={styles.card}>
-        {!prefs ? (
+        {loadError ? (
+          <Pressable onPress={() => void loadPrefs()}>
+            <Text style={{ color: colors.danger }}>{loadError} Tap to try again.</Text>
+          </Pressable>
+        ) : !prefs ? (
           <ActivityIndicator color={colors.header} />
         ) : (
           MODES.map((m) => (
-            <Pressable key={m.key} style={styles.option} onPress={() => save({ mode: m.key })} disabled={saving}>
+            <Pressable key={m.key} style={styles.option} onPress={() => void save({ mode: m.key })} disabled={saving}>
               <View style={[styles.radio, prefs.mode === m.key && styles.radioOn]} />
               <View style={{ flex: 1 }}>
                 <Text style={styles.optionLabel}>{m.label}</Text>
@@ -93,16 +111,17 @@ export default function Settings() {
           <Text style={styles.optionLabel}>Silence notifications at night</Text>
           <Switch
             value={quiet}
+            disabled={!prefs || saving}
             onValueChange={(v) => {
               setQuiet(v);
-              save({ quietOn: v });
+              void save({ quietOn: v });
             }}
           />
         </View>
         {quiet && (
           <View style={styles.times}>
-            <TimeBox label="From" value={start} onChange={setStart} onDone={() => save()} />
-            <TimeBox label="To" value={end} onChange={setEnd} onDone={() => save()} />
+            <TimeBox label="From" value={start} onChange={setStart} onDone={() => void save()} />
+            <TimeBox label="To" value={end} onChange={setEnd} onDone={() => void save()} />
           </View>
         )}
         <Text style={styles.hint}>A visitor who has waited 2 minutes for a person still alerts you, even in quiet hours.</Text>
@@ -116,7 +135,7 @@ export default function Settings() {
             <Text style={styles.optionLabel}>Lock with Face ID / fingerprint</Text>
             <Text style={styles.hint}>Asks again after the app has been in the background for 30 seconds.</Text>
           </View>
-          <Switch value={lock} onValueChange={toggleLock} />
+          <Switch value={lock} onValueChange={(on) => void toggleLock(on)} />
         </View>
       </View>
 
@@ -144,7 +163,7 @@ export default function Settings() {
           onPress={() =>
             Alert.alert("Sign out?", "This phone will stop getting notifications.", [
               { text: "Cancel", style: "cancel" },
-              { text: "Sign out", style: "destructive", onPress: () => signOut() },
+              { text: "Sign out", style: "destructive", onPress: () => void signOut() },
             ])
           }
         >

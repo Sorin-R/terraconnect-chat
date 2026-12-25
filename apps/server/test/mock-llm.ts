@@ -4,7 +4,11 @@ import Fastify, { type FastifyInstance } from "fastify";
 export type Scripted =
   | { text: string }
   | { tool: { name: string; args: Record<string, unknown> }; text?: string }
-  | { status: number };
+  | { status: number }
+  /** Streams a piece of an answer, then breaks off with an error. */
+  | { breaksAfter: string }
+  /** Waits for this promise before answering. */
+  | { text: string; after: Promise<unknown> };
 
 export interface MockLlm {
   url: string;
@@ -43,8 +47,20 @@ export async function startMockLlm(): Promise<MockLlm> {
     state.requests.push({ path: "openai", body: req.body });
     const s = state.openaiQueue.shift() ?? { text: "Default answer." };
     if ("status" in s) return reply.code(s.status).send({ error: { message: "mock failure" } });
+    const body = req.body as { model: string; temperature?: number; max_tokens?: number };
+    if (body.model.startsWith("reasoning")) {
+      // The way OpenAI's reasoning models answer to the classic settings.
+      const refused = body.max_tokens !== undefined ? "'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." : body.temperature !== undefined ? "'temperature' does not support 0.2 with this model." : null;
+      if (refused) {
+        state.openaiQueue.unshift(s);
+        return reply.code(400).send({ error: { message: `Unsupported parameter: ${refused}` } });
+      }
+    }
+    if ("after" in s) await s.after;
     const chunks: unknown[] = [];
-    if ("tool" in s) {
+    if ("breaksAfter" in s) {
+      chunks.push({ choices: [{ delta: { content: s.breaksAfter } }] }, { error: { message: "overloaded" } });
+    } else if ("tool" in s) {
       if (s.text) chunks.push({ choices: [{ delta: { content: s.text } }] });
       const args = JSON.stringify(s.tool.args);
       chunks.push({ choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: s.tool.name, arguments: args.slice(0, 5) } }] } }] });
@@ -63,6 +79,12 @@ export async function startMockLlm(): Promise<MockLlm> {
     state.requests.push({ path: "anthropic", body: req.body });
     const s = state.anthropicQueue.shift() ?? { text: "Default Claude answer." };
     if ("status" in s) return reply.code(s.status).send({ type: "error", error: { message: "mock failure" } });
+    if ("breaksAfter" in s) throw new Error("only scripted for the OpenAI-compatible API");
+    const body = req.body as { model: string; temperature?: number };
+    if (body.model.startsWith("claude-new") && body.temperature !== undefined) {
+      state.anthropicQueue.unshift(s);
+      return reply.code(400).send({ type: "error", error: { message: "`temperature` is not supported for this model." } });
+    }
     const events: unknown[] = [{ type: "message_start", message: { usage: { input_tokens: 90, output_tokens: 1 } } }];
     let idx = 0;
     const text = "tool" in s ? s.text : s.text;
@@ -178,5 +200,5 @@ export async function startMockLlm(): Promise<MockLlm> {
     emailFailures,
     terra,
     close: () => app.close(),
-  } as MockLlm;
+  };
 }

@@ -1,9 +1,12 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { FORM_FIELD_TYPES, QUOTE_FORM_PRESET, type FormField, type FormSubmissionDTO, type SiteFormDTO, type SiteFormInput } from "@tc/shared";
 import { api } from "../api";
+import { useAction, useApi } from "../hooks";
 
-type Editing = SiteFormInput & { id?: string; privateKeyLast4?: string | null; terraKeyLast4?: string | null };
+/** A question while it is being edited: `row` stays the same whatever is typed, and choices are kept as typed until saved. */
+type EditField = FormField & { row: number; choices: string };
+type Editing = Omit<SiteFormInput, "fields"> & { id?: string; privateKeyLast4?: string | null; terraKeyLast4?: string | null; fields: EditField[] };
 
 const TYPE_LABELS: Record<FormField["type"], string> = {
   text: "Short text",
@@ -28,72 +31,85 @@ const parseOptions = (text: string) =>
       return { value: v, label: rest.join("=").trim() || v };
     });
 
+let rows = 0;
+const editField = (f: FormField): EditField => ({ ...f, row: ++rows, choices: optionsText(f) });
+const savedField = ({ row: _row, choices, ...f }: EditField): FormField => ({ ...f, options: f.type === "choice" ? parseOptions(choices) : [] });
+/** field1, field2, …: the first name no other question uses. */
+const freeKey = (fields: FormField[]) => {
+  let n = fields.length + 1;
+  while (fields.some((f) => f.key === `field${n}`)) n++;
+  return `field${n}`;
+};
+const NEW_QUESTION: FormField = { key: "", label: "New question", type: "text", required: false, options: [] };
+/** A saved form (or a template) ready to edit. Saved keys never come back from the server, so those boxes start empty. */
+const editForm = (f: SiteFormInput | SiteFormDTO): Editing => ({ ...f, emailjsPrivateKey: undefined, terraFormsKey: undefined, fields: f.fields.map(editField) });
+
 /** Forms the assistant fills in with visitors (e.g. a quote request), and the requests they sent. */
 export function FormsTab({ siteId }: { siteId: string }) {
-  const [forms, setForms] = useState<SiteFormDTO[]>([]);
-  const [subs, setSubs] = useState<FormSubmissionDTO[]>([]);
+  const formsLoad = useApi<SiteFormDTO[]>(`/sites/${siteId}/forms`);
+  const subsLoad = useApi<FormSubmissionDTO[]>(`/sites/${siteId}/form-submissions`);
+  const forms = formsLoad.data ?? [];
+  const subs = subsLoad.data ?? [];
   const [editing, setEditing] = useState<Editing | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
+  const { message: msg, setMessage: setMsg, busy, run } = useAction();
+  const retrying = useAction();
 
-  const load = () => {
-    api<SiteFormDTO[]>(`/sites/${siteId}/forms`).then(setForms);
-    api<FormSubmissionDTO[]>(`/sites/${siteId}/form-submissions`).then(setSubs);
-  };
-  useEffect(load, [siteId]);
-
-  async function save() {
-    if (!editing) return;
+  const startEditing = (form: SiteFormInput | SiteFormDTO) => {
     setMsg(null);
-    const { id, privateKeyLast4: _k, terraKeyLast4: _t, ...body } = editing;
-    try {
+    setEditing(editForm(form));
+  };
+
+  const save = () =>
+    run(async () => {
+      if (!editing) return;
+      const { id, privateKeyLast4: _k, terraKeyLast4: _t, fields, ...rest } = editing;
+      const body: SiteFormInput = { ...rest, fields: fields.map(savedField) };
       const saved = await api<SiteFormDTO>(id ? `/forms/${id}` : `/sites/${siteId}/forms`, { method: id ? "PUT" : "POST", body });
-      setEditing({ ...saved, emailjsPrivateKey: undefined, terraFormsKey: undefined });
-      setMsg("Saved");
-      load();
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
-  }
+      setEditing(editForm(saved));
+      formsLoad.reload();
+      return "Saved";
+    });
 
-  async function test() {
-    if (!editing?.id) return;
-    setMsg("Sending a test…");
-    try {
+  const test = () =>
+    run(async () => {
+      if (!editing?.id) return;
+      setMsg("Sending a test…");
       const r = await api<{ ok: boolean; error?: string }>(`/forms/${editing.id}/test`, { method: "POST", body: {} });
-      setMsg(r.ok ? (editing.delivery === "terraforms" ? "Test request sent. Check Terra Desk." : "Test email sent. Check your inbox.") : r.error ?? "The test failed");
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
-  }
+      if (!r.ok) return r.error ?? "The test failed";
+      return editing.delivery === "terraforms" ? "Test request sent. Check Terra Desk." : "Test email sent. Check your inbox.";
+    });
 
-  async function importTerra() {
-    if (!editing) return;
-    setMsg("Reading the questions from Terra Forms…");
-    try {
+  const importTerra = () =>
+    run(async () => {
+      if (!editing) return;
+      setMsg("Reading the questions from Terra Forms…");
       const r = await api<{ name: string; fields: FormField[]; skipped: string[] }>(`/sites/${siteId}/forms/terra-import`, {
         method: "POST",
         body: { endpointUrl: editing.endpointUrl, terraFormsKey: editing.terraFormsKey, formId: editing.id },
       });
-      setEditing({ ...editing, fields: r.fields });
-      setMsg(`Loaded ${r.fields.length} questions from "${r.name}".${r.skipped.length ? ` Not supported, left out: ${r.skipped.join(", ")}.` : ""} Check them, then Save form.`);
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
-  }
+      setEditing((now) => now && { ...now, fields: r.fields.map(editField) });
+      return `Loaded ${r.fields.length} questions from "${r.name}".${r.skipped.length ? ` Not supported, left out: ${r.skipped.join(", ")}.` : ""} Check them, then Save form.`;
+    });
 
-  async function remove() {
+  function remove() {
     if (!editing?.id || !confirm(`Delete the form "${editing.name}"? Requests already sent are kept.`)) return;
-    await api(`/forms/${editing.id}`, { method: "DELETE" });
-    setEditing(null);
-    load();
+    void run(async () => {
+      await api(`/forms/${editing.id}`, { method: "DELETE" });
+      setEditing(null);
+      formsLoad.reload();
+    });
   }
 
-  async function retry(id: string) {
-    await api(`/form-submissions/${id}/retry`, { method: "POST", body: {} }).catch((err) => alert((err as Error).message));
-    load();
-  }
+  const retry = (id: string) =>
+    retrying.run(async () => {
+      try {
+        await api(`/form-submissions/${id}/retry`, { method: "POST", body: {} });
+      } finally {
+        subsLoad.reload();
+      }
+    });
 
-  const setField = (i: number, patch: Partial<FormField>) =>
+  const setField = (i: number, patch: Partial<EditField>) =>
     editing && setEditing({ ...editing, fields: editing.fields.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
   const moveField = (i: number, by: number) => {
     if (!editing) return;
@@ -122,20 +138,20 @@ export function FormsTab({ siteId }: { siteId: string }) {
                     ? f.privateKeyLast4 ? "Email (EmailJS)" : "Email (EmailJS), private key missing"
                     : f.delivery === "terraforms" ? "Terra Forms (Terra Desk)" : "Saved in the console only"}
                 </td>
-                <td><button className="secondary" onClick={() => { setMsg(null); setEditing({ ...f, emailjsPrivateKey: undefined, terraFormsKey: undefined }); }}>Edit</button></td>
+                <td><button className="secondary" onClick={() => startEditing(f)}>Edit</button></td>
               </tr>
             ))}
-            {!forms.length && <tr><td colSpan={4} className="muted">No forms yet.</td></tr>}
+            {formsLoad.data && !forms.length && <tr><td colSpan={4} className="muted">No forms yet.</td></tr>}
           </tbody>
         </table>
+        {formsLoad.error && <div className="error">{formsLoad.error}</div>}
         <div className="row">
-          <button onClick={() => { setMsg(null); setEditing({ ...QUOTE_FORM_PRESET }); }}>Add a quote request form</button>
+          <button onClick={() => startEditing(QUOTE_FORM_PRESET)}>Add a quote request form</button>
           <button
             className="secondary"
-            onClick={() => {
-              setMsg(null);
-              setEditing({ ...QUOTE_FORM_PRESET, name: "New form", instructions: "", formType: "Request (via chat)", fields: [{ key: "email", label: "Email", type: "email", required: true, options: [] }] });
-            }}
+            onClick={() =>
+              startEditing({ ...QUOTE_FORM_PRESET, name: "New form", instructions: "", formType: "Request (via chat)", fields: [{ key: "email", label: "Email", type: "email", required: true, options: [] }] })
+            }
           >
             Add a blank form
           </button>
@@ -165,7 +181,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
             <thead><tr><th>Question</th><th>Name sent</th><th>Type</th><th>Required</th><th>Choices</th><th></th></tr></thead>
             <tbody>
               {editing.fields.map((f, i) => (
-                <tr key={`${editing.id ?? "new"}-${i}-${f.key}`}>
+                <tr key={f.row}>
                   <td><input value={f.label} onChange={(e) => setField(i, { label: e.target.value })} /></td>
                   <td><input value={f.key} onChange={(e) => setField(i, { key: e.target.value })} /></td>
                   <td>
@@ -176,7 +192,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
                   <td><input type="checkbox" checked={f.required} onChange={(e) => setField(i, { required: e.target.checked })} aria-label="Required" /></td>
                   <td>
                     {f.type === "choice" ? (
-                      <textarea rows={3} defaultValue={optionsText(f)} onBlur={(e) => setField(i, { options: parseOptions(e.target.value) })} />
+                      <textarea rows={3} value={f.choices} onChange={(e) => setField(i, { choices: e.target.value })} aria-label="Choices" />
                     ) : (
                       <span className="muted">–</span>
                     )}
@@ -190,7 +206,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
               ))}
             </tbody>
           </table></div>
-          <button className="secondary" onClick={() => setEditing({ ...editing, fields: [...editing.fields, { key: `field${editing.fields.length + 1}`, label: "New question", type: "text", required: false, options: [] }] })}>
+          <button className="secondary" onClick={() => setEditing({ ...editing, fields: [...editing.fields, editField({ ...NEW_QUESTION, key: freeKey(editing.fields) })] })}>
             Add a question
           </button>
 
@@ -222,7 +238,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
                 </label>
               </div>
               <div className="row">
-                <button className="secondary" onClick={importTerra} disabled={!editing.endpointUrl || (!editing.terraFormsKey && !editing.terraKeyLast4)}>
+                <button className="secondary" onClick={() => void importTerra()} disabled={busy || !editing.endpointUrl || (!editing.terraFormsKey && !editing.terraKeyLast4)}>
                   Load questions from Terra Forms
                 </button>
               </div>
@@ -254,8 +270,8 @@ export function FormsTab({ siteId }: { siteId: string }) {
             </>
           )}
           <div className="row">
-            <button onClick={save}>Save form</button>
-            {editing.id && editing.delivery !== "none" && <button className="secondary" onClick={test}>{editing.delivery === "terraforms" ? "Send a test request" : "Send a test email"}</button>}
+            <button onClick={() => void save()} disabled={busy}>Save form</button>
+            {editing.id && editing.delivery !== "none" && <button className="secondary" onClick={() => void test()} disabled={busy}>{editing.delivery === "terraforms" ? "Send a test request" : "Send a test email"}</button>}
             {editing.id && <button className="secondary danger" onClick={remove}>Delete</button>}
             <button className="secondary" onClick={() => setEditing(null)}>Close</button>
             {msg && <span className="small">{msg}</span>}
@@ -264,6 +280,7 @@ export function FormsTab({ siteId }: { siteId: string }) {
       )}
 
       <h2>Requests sent from the chat</h2>
+      {(retrying.message ?? subsLoad.error) && <div className="error">{retrying.message ?? subsLoad.error}</div>}
       <table className="card table">
         <thead><tr><th>Date</th><th>Form</th><th>Name</th><th>Email</th><th>Status</th><th>Chat</th><th></th></tr></thead>
         <tbody>
@@ -278,10 +295,10 @@ export function FormsTab({ siteId }: { siteId: string }) {
                 {s.lastError && <div className="small muted">{s.lastError}</div>}
               </td>
               <td>{s.conversationId && <Link to={`/inbox?c=${s.conversationId}`}>Open</Link>}</td>
-              <td>{(s.status === "queued" || s.status === "failed") && <button className="secondary" onClick={() => retry(s.id)}>Send now</button>}</td>
+              <td>{(s.status === "queued" || s.status === "failed") && <button className="secondary" onClick={() => void retry(s.id)} disabled={retrying.busy}>Send now</button>}</td>
             </tr>
           ))}
-          {!subs.length && <tr><td colSpan={7} className="muted">No requests yet.</td></tr>}
+          {subsLoad.data && !subs.length && <tr><td colSpan={7} className="muted">No requests yet.</td></tr>}
         </tbody>
       </table>
     </>

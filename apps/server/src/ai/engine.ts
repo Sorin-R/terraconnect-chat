@@ -1,12 +1,14 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { EVENTS, type ConversationDTO } from "@tc/shared";
-import { aiReady, getSiteAi, loadProvider, recordUsage, tokensUsedThisMonth, type SiteAiConfig } from "./config.js";
-import { searchKb, type KbHit } from "./kb.js";
+import { EVENTS, type ConversationDTO, type FormCardMeta } from "@tc/shared";
+import type { Sql } from "../db/index.js";
+import { errorMessage } from "../lib/errors.js";
+import { aiReady, getSiteAi, loadProvider, overBudget, recordUsage, type SiteAiConfig } from "./config.js";
+import { kbDeps, searchKb, type KbHit } from "./kb.js";
 import { chat, type ChatMessage, type ProviderConn, type ToolDef } from "./llm.js";
 import { presetFor } from "./providers.js";
 import { skillForAi } from "./skill.js";
 import { checkDraft, cardNote, DRAFT_SHOWN, enabledForms, formsPrompt, formTool, FORM_TOOL, postDraft, type Draft, type FormRow } from "../services/forms.js";
-import type { FormCardMeta } from "@tc/shared";
 import { broadcastConversation, broadcastMessage, createMessage, getConversation, NAMESPACES, rooms } from "../services/chat.js";
 
 export const HANDOFF_MARKER = "[[HANDOFF]]";
@@ -59,8 +61,10 @@ function formatKnowledge(hits: KbHit[]): string {
   return hits.map((h, i) => `[${i + 1}] ${h.title}${h.url ? ` (${h.url})` : ""}\n${h.content}`).join("\n\n---\n\n");
 }
 
-function londonNow(): string {
-  return new Intl.DateTimeFormat("en-GB", { timeZone: process.env.TIMEZONE || "Europe/London", weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date());
+const timeZone = () => process.env.TIMEZONE || "Europe/London";
+
+function localNow(): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: timeZone(), weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date());
 }
 
 export function buildSystemPrompt(skill: string, hits: KbHit[], toolsSupported: boolean, forms: FormRow[] = []): string {
@@ -70,7 +74,7 @@ export function buildSystemPrompt(skill: string, hits: KbHit[], toolsSupported: 
     : `To transfer to a person, end your reply with the exact text ${HANDOFF_MARKER} on its own line.`;
   return `${BASE_RULES}
 
-Current date and time (${process.env.TIMEZONE || "Europe/London"}): ${londonNow()}.
+Current date and time (${timeZone()}): ${localNow()}.
 
 ${handoff}
 
@@ -89,18 +93,19 @@ export interface AiTurnResult {
 }
 
 /** Runs the AI for a set of messages without touching any conversation (used by the console's test chat). */
-export async function previewAnswer(app: FastifyInstance, siteId: string, messages: { role: "user" | "assistant"; content: string }[]) {
+export async function previewAnswer(app: FastifyInstance, siteId: string, messages: Turn[]) {
   const cfg = await getSiteAi(app.ctx.sql, siteId);
   if (!cfg.providerId || !cfg.model) throw new Error("Choose a provider and model first");
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const hits = await searchKb(kbDeps(app), siteId, lastUser);
   const skill = await skillForAi(app.ctx.sql, siteId);
   const forms = await enabledForms(app.ctx.sql, siteId);
-  const result = await complete(app, cfg, siteId, null, [...messages], hits, skill, () => {}, forms);
+  const result = await complete(app, cfg, siteId, null, [...messages], hits, skill, silent, forms);
   return { reply: result.text, handoff: result.handoff, lead: result.lead, form: result.form ? { name: result.form.form.name, data: result.form.data } : null, hits };
 }
 
-const running = new Map<string, boolean>(); // conversationId -> rerun requested
+/** Chats with an AI turn in progress; true when another message arrived meanwhile, so the AI must answer again. */
+const running = new Map<string, boolean>();
 
 /** Called after each visitor message. Answers with AI when the site has AI on and the chat is in AI mode. */
 export function scheduleAiTurn(app: FastifyInstance, conversationId: string): void {
@@ -132,94 +137,103 @@ export async function waitForAiIdle(conversationId: string, timeoutMs = 10_000) 
   }
 }
 
-const kbDeps = (app: FastifyInstance) => ({
-  sql: app.ctx.sql,
-  box: app.ctx.box,
-  fetchOptions: { allowPrivate: app.ctx.config.CRAWL_ALLOW_PRIVATE },
-  log: (m: string, e?: unknown) => app.log.warn({ err: e }, m),
-});
+/** Receives an answer while it is being written. */
+interface Stream {
+  delta: (text: string) => void;
+  /** The attempt failed: what was streamed so far must disappear before the next model starts over. */
+  restart: () => void;
+}
+const silent: Stream = { delta: () => {}, restart: () => {} };
+
+/** Streams one answer to the visitor's open chat windows. The stored message has the same id, so it replaces the stream. */
+function visitorStream(app: FastifyInstance, visitorId: string) {
+  const room = app.ctx.io?.of(NAMESPACES.visitor).to(rooms.visitor(visitorId));
+  let id = `ai-${randomUUID()}`;
+  let started = false;
+  const done = (messageId: string | null) => {
+    if (started) room?.emit(EVENTS.aiDone, { streamId: id, messageId });
+    started = false;
+  };
+  return {
+    get id() {
+      return id;
+    },
+    typing: (isTyping: boolean) => room?.emit(EVENTS.typing, { isTyping, from: "ai" }),
+    delta(delta: string) {
+      started = true;
+      room?.emit(EVENTS.aiDelta, { streamId: id, delta });
+    },
+    done,
+    restart() {
+      done(null);
+      id = `ai-${randomUUID()}`;
+    },
+  };
+}
 
 export async function runAiTurn(app: FastifyInstance, conversationId: string): Promise<AiTurnResult> {
   const { sql, io } = app.ctx;
   const conv = await getConversation(sql, conversationId);
   if (!conv || conv.status !== "ai") return { reply: null, handedOff: false, hits: [] };
-  const cfg = await getSiteAi(sql, conv.siteId);
   const [site] = await sql<{ workspace_id: string }[]>`select workspace_id from sites where id = ${conv.siteId}`;
-  const workspaceId = site!.workspace_id;
+  if (!site) return { reply: null, handedOff: false, hits: [] };
+  const workspaceId = site.workspace_id;
+  const cfg = await getSiteAi(sql, conv.siteId);
 
   if (!aiReady(cfg)) {
     await handoff(app, workspaceId, conv, "AI is not set up for this website", null, false, "ai_off");
     return { reply: null, handedOff: true, hits: [] };
   }
-  if (cfg.monthlyTokenBudget && (await tokensUsedThisMonth(sql, conv.siteId)) >= cfg.monthlyTokenBudget) {
+  if (await overBudget(sql, cfg)) {
     await handoff(app, workspaceId, conv, "Monthly AI budget reached", null, true, "budget");
     return { reply: null, handedOff: true, hits: [] };
   }
 
-  const history = await sql<{ sender_type: string; body: string; meta: FormCardMeta | null }[]>`
-    select sender_type, body, meta from (
-      select sender_type, body, meta, created_at from messages where conversation_id = ${conversationId} order by created_at desc limit 20
-    ) t order by created_at`;
-  // System notes are left out, except form cards, so the AI knows whether the visitor sent the request.
-  const messages: { role: "user" | "assistant"; content: string }[] = history
-    .filter((m) => m.sender_type !== "system" || m.meta?.kind === "form")
-    .map((m) => ({
-      role: m.sender_type === "visitor" ? "user" : "assistant",
-      content: m.sender_type === "system" && m.meta ? cardNote(m.meta) : m.body,
-    }));
-  const lastVisitor = [...history].reverse().find((m) => m.sender_type === "visitor")?.body ?? "";
-  const hits = await searchKb(kbDeps(app), conv.siteId, lastVisitor);
   const started = Date.now();
+  let question = "";
+  let hits: KbHit[] = [];
   const recordTurn = (outcome: "answered" | "handoff" | "error") =>
     sql`insert into ai_turns (conversation_id, site_id, question, kb_hits, latency_ms, outcome)
-      values (${conversationId}, ${conv.siteId}, ${lastVisitor.slice(0, 500)}, ${hits.length}, ${Date.now() - started}, ${outcome})`.catch((err) =>
+      values (${conversationId}, ${conv.siteId}, ${question.slice(0, 500)}, ${hits.length}, ${Date.now() - started}, ${outcome})`.catch((err) =>
       app.log.warn({ err }, "could not record AI turn"),
     );
-  const skill = await skillForAi(sql, conv.siteId);
-  const forms = await enabledForms(sql, conv.siteId);
 
-  const visitorRoom = io?.of(NAMESPACES.visitor).to(rooms.visitor(conv.visitorId));
-  const streamId = `ai-${Date.now()}`;
-  visitorRoom?.emit(EVENTS.typing, { isTyping: true, from: "ai" });
-  let result: Awaited<ReturnType<typeof complete>>;
+  const stream = visitorStream(app, conv.visitorId);
+  stream.typing(true);
+  let result: Completion;
   try {
-    result = await complete(
-      app,
-      cfg,
-      conv.siteId,
-      conversationId,
-      messages,
-      hits,
-      skill,
-      (delta) => {
-        visitorRoom?.emit(EVENTS.aiDelta, { streamId, delta });
-      },
-      forms,
-    );
+    const history = await loadHistory(sql, conversationId);
+    question = history.lastQuestion;
+    hits = await searchKb(kbDeps(app), conv.siteId, question);
+    const skill = await skillForAi(sql, conv.siteId);
+    const forms = await enabledForms(sql, conv.siteId);
+    result = await complete(app, cfg, conv.siteId, conversationId, history.messages, hits, skill, stream, forms);
   } catch (err) {
-    app.log.warn({ err }, "all AI providers failed");
-    visitorRoom?.emit(EVENTS.typing, { isTyping: false, from: "ai" });
+    // Whatever went wrong (provider, database, a broken setting), the visitor must not be left waiting for nobody.
+    app.log.warn({ err }, "the AI could not answer");
+    stream.done(null);
+    stream.typing(false);
     await sql`update conversations set ai_failures = ai_failures + 1 where id = ${conversationId}`;
     await recordTurn("error");
     await handoff(app, workspaceId, conv, "The AI could not answer (provider error)", null, true, "ai_error");
-    return { reply: null, handedOff: true, hits, error: (err as Error).message };
+    return { reply: null, handedOff: true, hits, error: errorMessage(err) };
   }
-  visitorRoom?.emit(EVENTS.typing, { isTyping: false, from: "ai" });
+  stream.typing(false);
 
-  if (result.lead) {
-    await sql`insert into leads (site_id, conversation_id, visitor_id, name, email, phone, company, notes)
-      values (${conv.siteId}, ${conversationId}, ${conv.visitorId}, ${result.lead.name ?? null}, ${result.lead.email ?? null},
-        ${result.lead.phone ?? null}, ${result.lead.company ?? null}, ${result.lead.notes ?? null})`;
-    await sql`update visitors set name = coalesce(name, ${result.lead.name ?? null}), email = coalesce(email, ${result.lead.email ?? null})
-      where id = ${conv.visitorId}`;
+  if (result.lead) await saveLead(sql, conv, result.lead);
+
+  // Writing an answer takes seconds. If a team member took over or the visitor ended the chat meanwhile, keep quiet.
+  const now = await getConversation(sql, conversationId);
+  if (now?.status !== "ai") {
+    stream.done(null);
+    return { reply: null, handedOff: false, hits };
   }
 
-  let reply = result.text.trim();
+  const reply = result.text.trim();
   if (reply) {
-    const { message } = await createMessage(sql, { conversationId, senderType: "ai", body: reply, clientId: streamId });
-    const fresh = (await getConversation(sql, conversationId))!;
-    broadcastMessage(io, workspaceId, fresh, message);
-    visitorRoom?.emit(EVENTS.aiDone, { streamId, messageId: message.id });
+    const { message } = await createMessage(sql, { conversationId, senderType: "ai", body: reply, clientId: stream.id });
+    broadcastMessage(io, workspaceId, (await getConversation(sql, conversationId)) ?? now, message);
+    stream.done(message.id);
   }
   if (result.form) {
     await postDraft(app, conversationId, workspaceId, result.form).catch((err) => app.log.warn({ err }, "could not show the form card"));
@@ -227,14 +241,53 @@ export async function runAiTurn(app: FastifyInstance, conversationId: string): P
   await recordTurn(result.handoff ? "handoff" : "answered");
   if (result.handoff) {
     await handoff(app, workspaceId, conv, result.handoff.reason, result.handoff.summary, !reply, "ai_decision");
+  } else if (!reply && !result.form) {
+    // It only used a tool (e.g. saved contact details) and said nothing.
+    await handoff(app, workspaceId, conv, "The AI gave no answer", null, true, "ai_error");
+    return { reply: null, handedOff: true, hits };
   }
   return { reply: reply || null, handedOff: !!result.handoff, hits };
+}
+
+type Turn = { role: "user" | "assistant"; content: string };
+
+/** The last 20 messages as the AI sees them, and the visitor's latest question. */
+async function loadHistory(sql: Sql, conversationId: string): Promise<{ messages: Turn[]; lastQuestion: string }> {
+  const rows = await sql<{ sender_type: string; body: string; meta: FormCardMeta | null }[]>`
+    select sender_type, body, meta from (
+      select id, sender_type, body, meta, created_at from messages where conversation_id = ${conversationId} order by created_at desc, id desc limit 20
+    ) t order by created_at, id`;
+  // System notes are left out, except form cards, so the AI knows whether the visitor sent the request.
+  const messages = rows
+    .filter((m) => m.sender_type !== "system" || m.meta?.kind === "form")
+    .map(
+      (m): Turn => ({
+        role: m.sender_type === "visitor" ? "user" : "assistant",
+        content: m.sender_type === "system" && m.meta ? cardNote(m.meta) : m.body,
+      }),
+    );
+  return { messages, lastQuestion: rows.findLast((m) => m.sender_type === "visitor")?.body ?? "" };
+}
+
+async function saveLead(sql: Sql, conv: ConversationDTO, lead: Lead): Promise<void> {
+  const { name = null, email = null, phone = null, company = null, notes = null } = lead;
+  await sql`insert into leads (site_id, conversation_id, visitor_id, name, email, phone, company, notes)
+    values (${conv.siteId}, ${conv.id}, ${conv.visitorId}, ${name}, ${email}, ${phone}, ${company}, ${notes})`;
+  await sql`update visitors set name = coalesce(name, ${name}), email = coalesce(email, ${email}) where id = ${conv.visitorId}`;
+}
+
+interface Lead {
+  name?: string;
+  email?: string;
+  phone?: string;
+  company?: string;
+  notes?: string;
 }
 
 interface Completion {
   text: string;
   handoff: { reason: string; summary: string | null } | null;
-  lead: { name?: string; email?: string; phone?: string; company?: string; notes?: string } | null;
+  lead: Lead | null;
   form: Draft | null;
 }
 
@@ -244,25 +297,26 @@ async function complete(
   cfg: SiteAiConfig,
   siteId: string,
   conversationId: string | null,
-  messages: { role: "user" | "assistant"; content: string }[],
+  messages: Turn[],
   hits: KbHit[],
   skill: string,
-  onDelta: (d: string) => void,
-  forms: FormRow[] = [],
+  stream: Stream,
+  forms: FormRow[],
 ): Promise<Completion> {
   const chain = [{ providerId: cfg.providerId!, model: cfg.model! }, ...cfg.fallbacks];
   let lastErr: unknown;
   for (const step of chain) {
-    const conn = await loadProvider(app.ctx.sql, app.ctx.box, step.providerId).catch(() => null);
-    if (!conn) continue;
     try {
-      return await completeWith(app, conn, step.model, cfg, siteId, conversationId, messages, hits, skill, onDelta, forms);
+      const conn = await loadProvider(app.ctx.sql, app.ctx.box, step.providerId);
+      if (!conn) continue;
+      return await completeWith(app, conn, step.model, cfg, siteId, conversationId, messages, hits, skill, stream, forms);
     } catch (err) {
       lastErr = err;
-      app.log.warn({ err, provider: conn.kind, model: step.model }, "AI provider failed, trying next");
+      app.log.warn({ err, model: step.model }, "AI provider failed, trying next");
+      stream.restart();
     }
   }
-  throw lastErr ?? new Error("No AI provider available");
+  throw lastErr instanceof Error ? lastErr : new Error(lastErr ? errorMessage(lastErr) : "No AI provider available");
 }
 
 async function completeWith(
@@ -272,10 +326,10 @@ async function completeWith(
   cfg: SiteAiConfig,
   siteId: string,
   conversationId: string | null,
-  history: { role: "user" | "assistant"; content: string }[],
+  history: Turn[],
   hits: KbHit[],
   skill: string,
-  onDelta: (d: string) => void,
+  stream: Stream,
   forms: FormRow[],
 ): Promise<Completion> {
   const toolsSupported = presetFor(conn.kind).tools;
@@ -285,38 +339,39 @@ async function completeWith(
   let lead: Completion["lead"] = null;
   let form: Draft | null = null;
   let text = "";
+  const visible = hideMarker(stream.delta);
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-    let streamed = "";
+    let gap = needsGap(text);
     const res = await chat(conn, {
       model,
       messages,
-      tools: toolsSupported && round < MAX_TOOL_ROUNDS ? tools : undefined,
+      tools: toolsSupported ? tools : undefined,
+      toolChoice: round < MAX_TOOL_ROUNDS ? undefined : "none",
       temperature: cfg.temperature,
       maxTokens: cfg.maxTokens,
       signal: AbortSignal.timeout(TIMEOUT_MS),
       onDelta: (d) => {
-        streamed += d;
-        // Hold back a possible handoff marker so it never shows to the visitor.
-        if (!streamed.includes("[[")) onDelta(d);
+        visible.push(gap ? `${ROUND_GAP}${d}` : d);
+        gap = false;
       },
     });
     await recordUsage(app.ctx.sql, { siteId, conversationId, kind: "chat", providerKind: conn.kind, model, input: res.usage.input, output: res.usage.output });
-    text += res.text;
-    if (!res.toolCalls.length) break;
+    text += needsGap(text) && res.text ? `${ROUND_GAP}${res.text}` : res.text;
+    if (!res.toolCalls.length || round === MAX_TOOL_ROUNDS) break;
 
     messages.push({ role: "assistant", content: res.text, toolCalls: res.toolCalls });
     for (const call of res.toolCalls) {
-      let output = "ok";
+      let output: string;
       if (call.name === "search_knowledge") {
-        const more = await searchKb(kbDeps(app), siteId, String(call.arguments.query ?? ""));
+        const more = await searchKb(kbDeps(app), siteId, asText(call.arguments.query) ?? "");
         output = formatKnowledge(more);
       } else if (call.name === "handoff_to_human") {
-        handoff = { reason: String(call.arguments.reason ?? "Visitor needs a person"), summary: call.arguments.summary ? String(call.arguments.summary) : null };
+        handoff = { reason: asText(call.arguments.reason) ?? "Visitor needs a person", summary: asText(call.arguments.summary) ?? null };
         output = "Transfer requested. Tell the visitor briefly that a team member will join, then stop.";
       } else if (call.name === "capture_lead") {
         const a = call.arguments;
-        const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim().slice(0, 300) : undefined);
+        const str = (v: unknown) => asText(v)?.slice(0, 300);
         lead = { name: str(a.name), email: str(a.email), phone: str(a.phone), company: str(a.company), notes: str(a.notes) };
         output = "Contact details saved.";
       } else if (call.name === FORM_TOOL && forms.length) {
@@ -334,11 +389,45 @@ async function completeWith(
     }
   }
 
+  visible.end();
+
   if (text.includes(HANDOFF_MARKER)) {
     text = text.replaceAll(HANDOFF_MARKER, "").trim();
     handoff ??= { reason: "The assistant asked for a person", summary: null };
   }
+  if (!text.trim() && !handoff && !lead && !form) throw new Error("The model gave an empty answer");
   return { text, handoff, lead, form };
+}
+
+/** What the model filled in for a tool. It may send a number, an object or nothing where text was asked for. */
+function asText(v: unknown): string | undefined {
+  if (typeof v === "number") return String(v);
+  return typeof v === "string" && v.trim() ? v.trim() : undefined;
+}
+
+/** Between what the model says before and after using a tool. */
+const ROUND_GAP = "\n\n";
+const needsGap = (text: string) => text !== "" && !/\s$/.test(text);
+
+/** Passes streamed text on, but never the handoff marker, not even half of it: text that may turn into it waits for the next piece. */
+export function hideMarker(emit: (text: string) => void): { push: (text: string) => void; end: () => void } {
+  let held = "";
+  const send = (text: string) => {
+    if (text) emit(text);
+  };
+  return {
+    push(text) {
+      held = (held + text).replaceAll(HANDOFF_MARKER, "");
+      let keep = Math.min(held.length, HANDOFF_MARKER.length - 1);
+      while (keep > 0 && !HANDOFF_MARKER.startsWith(held.slice(-keep))) keep--;
+      send(held.slice(0, held.length - keep));
+      held = keep ? held.slice(-keep) : "";
+    },
+    end() {
+      send(held);
+      held = "";
+    },
+  };
 }
 
 export type HandoffKind = "visitor_request" | "ai_decision" | "ai_error" | "ai_off" | "budget";
@@ -355,25 +444,36 @@ export async function handoff(
   const { sql, io } = app.ctx;
   const moved = await sql`update conversations set status = 'waiting_human', handoff_kind = ${kind}, handoff_summary = ${summary ?? reason}, handoff_at = now(), realerted_at = null
     where id = ${conv.id} and status = 'ai' returning id`;
+  // Somebody was faster: a person has the chat already, or it ended.
+  if (!moved.length) return;
   if (tellVisitor) {
     const { message } = await createMessage(sql, {
       conversationId: conv.id,
       senderType: "system",
       body: "I'm passing you to a member of our team. They'll reply here as soon as they can.",
     });
-    const fresh = (await getConversation(sql, conv.id))!;
-    broadcastMessage(io, workspaceId, fresh, message);
+    const withNote = await getConversation(sql, conv.id);
+    if (withNote) broadcastMessage(io, workspaceId, withNote, message);
   }
-  const fresh = (await getConversation(sql, conv.id))!;
+  const fresh = await getConversation(sql, conv.id);
+  if (!fresh) return;
   broadcastConversation(io, workspaceId, fresh);
   io?.of(NAMESPACES.agent).to(rooms.workspace(workspaceId)).emit(EVENTS.handoff, { conversation: fresh, reason, summary });
-  if (moved.length) {
-    void app.ctx.push.notify({
-      type: "handoff",
-      conversationId: conv.id,
-      workspaceId,
-      title: `A visitor needs a person · ${fresh.siteName ?? "Website"}`,
-      body: summary ?? reason,
-    });
-  }
+  void app.ctx.push.notify({
+    type: "handoff",
+    conversationId: conv.id,
+    workspaceId,
+    title: `A visitor needs a person · ${fresh.siteName ?? "Website"}`,
+    body: summary ?? reason,
+  });
+}
+
+/** The visitor pressed "Talk to a person". */
+export async function requestHuman(app: FastifyInstance, workspaceId: string, visitorId: string): Promise<{ status: "none" | "waiting_human" }> {
+  const [open] = await app.ctx.sql<{ id: string }[]>`
+    select id from conversations where visitor_id = ${visitorId} and status <> 'closed' order by created_at desc limit 1`;
+  const conv = open && (await getConversation(app.ctx.sql, open.id));
+  if (!conv) return { status: "none" };
+  if (conv.status === "ai") await handoff(app, workspaceId, conv, "Visitor asked for a person", null, true, "visitor_request");
+  return { status: "waiting_human" };
 }

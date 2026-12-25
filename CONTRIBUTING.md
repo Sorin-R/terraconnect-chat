@@ -27,6 +27,7 @@ pnpm dev:admin                                 # console on http://localhost:517
 
   ```bash
   pnpm typecheck
+  pnpm lint
   TEST_DATABASE_URL=postgres://postgres@localhost:5432/tc_test pnpm test   # wipes that database
   ```
 

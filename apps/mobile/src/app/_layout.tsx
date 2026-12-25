@@ -1,7 +1,7 @@
 import * as Notifications from "expo-notifications";
 import { router, Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AuthProvider, useAuth } from "@/lib/auth";
@@ -22,17 +22,19 @@ function Root() {
 
   // Register this phone for pushes whenever an agent is signed in.
   useEffect(() => {
-    if (signedIn && workspaceId) registerPush().catch(() => {});
+    if (signedIn && workspaceId) void registerPush();
   }, [signedIn, workspaceId]);
 
-  // Tapping a notification opens that chat; "Reply" sends without opening the app.
+  // Tapping a notification opens that chat; "Reply" sends without opening the app. Each response counts once.
+  const handled = useRef<Notifications.NotificationResponse | null>(null);
   useEffect(() => {
-    if (!signedIn || !workspaceId || !last) return;
-    handleQuickReply(last).then((handled) => {
-      if (!handled && last.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER) openFromNotification(last);
+    if (!ready || !signedIn || !last || handled.current === last) return;
+    handled.current = last;
+    void handleQuickReply(last).then((replied) => {
+      if (!replied && last.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER) openFromNotification(last);
       Notifications.clearLastNotificationResponseAsync().catch(() => {});
     });
-  }, [last, signedIn, workspaceId]);
+  }, [last, ready, signedIn]);
 
   if (!ready)
     return (

@@ -1,12 +1,14 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { ConversationInsights } from "@tc/shared";
-import { getSiteAi, loadProvider, recordUsage, tokensUsedThisMonth } from "./config.js";
+import { getSiteAi, loadProvider, overBudget, recordUsage } from "./config.js";
 import { chat } from "./llm.js";
 
 /** Chats are summarised once closed, or after this long without a new message. */
 export const IDLE_MINUTES = 30;
 const MAX_TRANSCRIPT_CHARS = 12_000;
+/** After an error a chat is tried once more, this much later. */
+const RETRY_MINUTES = 15;
 
 const INTENTS = ["sales", "pricing", "support", "booking", "complaint", "job", "partnership", "spam", "other"] as const;
 const OUTCOMES = ["answered", "lead_captured", "handed_to_human", "unresolved", "abandoned"] as const;
@@ -60,7 +62,7 @@ export function parseInsights(raw: string): ConversationInsights | null {
     // Missing keys count as "not said".
     for (const key of Object.keys(insightsSchema.shape)) obj[key] ??= null;
     const parsed = insightsSchema.safeParse(obj);
-    return parsed.success ? (parsed.data as ConversationInsights) : null;
+    return parsed.success ? (parsed.data) : null;
   } catch {
     return null;
   }
@@ -91,9 +93,7 @@ export async function extractInsights(app: FastifyInstance, conversationId: stri
     const cfg = await getSiteAi(sql, conv.site_id);
     if (!cfg.insightsEnabled) return (await mark("skipped:off"), "skipped");
     if (!cfg.providerId || !cfg.model) return (await mark("skipped:no-ai"), "skipped");
-    if (cfg.monthlyTokenBudget && (await tokensUsedThisMonth(sql, conv.site_id)) >= cfg.monthlyTokenBudget) {
-      return (await mark("skipped:budget"), "skipped");
-    }
+    if (await overBudget(sql, cfg)) return (await mark("skipped:budget"), "skipped");
     const rows = await sql<{ sender_type: string; body: string }[]>`
       select sender_type, body from messages where conversation_id = ${conversationId} order by created_at limit 200`;
     if (!rows.some((r) => r.sender_type === "visitor")) return (await mark("skipped:empty"), "skipped");
@@ -126,8 +126,10 @@ export async function extractInsights(app: FastifyInstance, conversationId: stri
     return "done";
   } catch (err) {
     app.log.warn({ err, conversationId }, "chat insights failed");
-    // Try again on the next sweep only if the provider was briefly down; don't loop forever.
-    await sql`update conversations set insights_at = now(), insights_model = 'skipped:error' where id = ${conversationId}`.catch(() => {});
+    // The provider may be down for a moment: try once more later, then leave it.
+    await sql`update conversations set insights_at = now(),
+      insights_model = case when insights_model = 'retry:error' then 'skipped:error' else 'retry:error' end
+      where id = ${conversationId}`.catch(() => {});
     return "skipped";
   }
 }
@@ -141,7 +143,9 @@ export async function runInsightsSweep(app: FastifyInstance, limit = 10): Promis
       and created_at > now() - interval '14 days'
       and (status = 'closed' or last_message_at < now() - make_interval(mins => ${IDLE_MINUTES}))
       and last_message_at is not null
-      and (insights_at is null or (last_message_at > insights_at and insights_model not like 'skipped:%'))
+      and (insights_at is null
+        or (last_message_at > insights_at and insights_model not like 'skipped:%')
+        or (insights_model = 'retry:error' and insights_at < now() - make_interval(mins => ${RETRY_MINUTES})))
     order by last_message_at
     limit ${limit}`;
   let done = 0;

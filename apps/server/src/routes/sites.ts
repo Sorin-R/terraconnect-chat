@@ -62,17 +62,17 @@ export async function siteRoutes(app: FastifyInstance) {
     const wid = await siteWorkspace(sql, req.params.id);
     await requireWorkspaceRole(sql, wid, req.userId!, "admin");
     const body = updateSiteSchema.parse(req.body);
-    const [current] = await sql<SiteRow[]>`select * from sites where id = ${req.params.id}`;
-    if (!current) throw notFound("Site not found");
+    // Merged by the database, so two people saving different settings at once don't undo each other.
     const [row] = await sql<SiteRow[]>`
       update sites set
-        name = ${body.name ?? current.name},
-        allowed_domains = ${body.allowedDomains ?? current.allowed_domains},
-        settings = ${sql.json({ ...current.settings, ...(body.settings ?? {}) })}
+        name = coalesce(${body.name ?? null}, name),
+        allowed_domains = coalesce(${body.allowedDomains ?? null}::text[], allowed_domains),
+        settings = settings || ${sql.json(body.settings ?? {})}
       where id = ${req.params.id} returning *`;
+    if (!row) throw notFound("Site not found");
     await sql`insert into audit_log (workspace_id, user_id, action, data)
       values (${wid}, ${req.userId!}, 'site.updated', ${sql.json({ siteId: req.params.id })})`;
-    return toSiteDTO(row!);
+    return toSiteDTO(row);
   });
 
   /** New site key: the old snippet stops working, so every install must be updated. */

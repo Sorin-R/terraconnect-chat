@@ -58,10 +58,19 @@ describe("auth", () => {
     const first = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken: login.refreshToken } });
     expect(first.statusCode).toBe(200);
     const fresh = first.json().refreshToken;
+
+    // Two tabs refreshing at once, or an answer lost on a bad connection: a few seconds later is not theft.
+    const again = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken: login.refreshToken } });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().refreshToken).not.toBe(fresh);
+
+    await sql`update refresh_tokens set rotated_at = now() - interval '2 minutes' where rotated_at is not null`;
     const reuse = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken: login.refreshToken } });
     expect(reuse.statusCode).toBe(401);
     const afterTheft = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken: fresh } });
     expect(afterTheft.statusCode).toBe(401);
+    const graceToken = await app.inject({ method: "POST", url: "/auth/refresh", payload: { refreshToken: again.json().refreshToken } });
+    expect(graceToken.statusCode).toBe(401);
   });
 });
 
@@ -192,7 +201,7 @@ describe("widget and conversations", () => {
       headers: { origin: ORIGIN, ...auth(visitorToken) },
       payload: { body: "Do you offer managed IT support?", clientId: "c1" },
     });
-    const [{ count }] = await sql<{ count: number }[]>`select count(*)::int as count from messages`;
+    const [{ count }] = await sql<[{ count: number }]>`select count(*)::int as count from messages`;
     expect(count).toBe(1);
   });
 

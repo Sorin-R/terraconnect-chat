@@ -1,21 +1,23 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { agentAuth, assertUuid, requireWorkspaceRole, siteWorkspace } from "../lib/access.js";
-import { badRequest, notFound } from "../lib/errors.js";
+import { badRequest, errorMessage, notFound } from "../lib/errors.js";
 import { getSiteAi, loadProvider } from "../ai/config.js";
 import { previewAnswer } from "../ai/engine.js";
-import { indexSource, searchKb } from "../ai/kb.js";
+import { indexInBackground, kbDeps as kbDepsOf, searchKb } from "../ai/kb.js";
 import { chat, embed } from "../ai/llm.js";
 import { PROVIDER_KINDS, PROVIDER_PRESETS, presetFor } from "../ai/providers.js";
-import { safeFetchText } from "../ai/safe-fetch.js";
+import { isPublicHost, safeFetchText } from "../ai/safe-fetch.js";
 import { getSkill, saveSkill } from "../ai/skill.js";
 import { sitemapUrls } from "../ai/text.js";
 import { extractFileText, MAX_UPLOAD_BYTES } from "../ai/extract.js";
 
+const httpUrl = z.string().trim().url().regex(/^https?:\/\//i, "Use an http:// or https:// address");
+
 const providerSchema = z.object({
   kind: z.enum(PROVIDER_KINDS),
   label: z.string().trim().min(1).max(80).optional(),
-  baseUrl: z.string().url().max(300).optional(),
+  baseUrl: httpUrl.max(300).optional(),
   apiKey: z.string().trim().min(8).max(500),
 });
 
@@ -28,21 +30,21 @@ const aiSchema = z.object({
   fallbacks: z.array(z.object({ providerId: z.string().uuid(), model: z.string().trim().min(1).max(200) })).max(4).default([]),
   embeddingProviderId: z.string().uuid().nullable(),
   embeddingModel: z.string().trim().max(200).nullable(),
-  monthlyTokenBudget: z.number().int().min(0).nullable(),
+  monthlyTokenBudget: z.number().int().min(0).max(2_000_000_000).nullable(),
   insightsEnabled: z.boolean().default(true),
 });
 
 const sourceSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("text"), title: z.string().trim().min(1).max(300), content: z.string().trim().min(1).max(200_000) }),
   z.object({ kind: z.literal("qa"), question: z.string().trim().min(1).max(1000), answer: z.string().trim().min(1).max(10_000) }),
-  z.object({ kind: z.literal("url"), url: z.string().url().max(2000) }),
-  z.object({ kind: z.literal("sitemap"), url: z.string().url().max(2000), limit: z.number().int().min(1).max(500).default(200) }),
+  z.object({ kind: z.literal("url"), url: httpUrl.max(2000) }),
+  z.object({ kind: z.literal("sitemap"), url: httpUrl.max(2000), limit: z.number().int().min(1).max(500).default(200) }),
 ]);
 
 export async function aiRoutes(app: FastifyInstance) {
   const { sql, tokens, box, config } = app.ctx;
   app.addHook("preHandler", agentAuth(tokens));
-  const kbDeps = { sql, box, fetchOptions: { allowPrivate: config.CRAWL_ALLOW_PRIVATE }, log: (m: string, e?: unknown) => app.log.warn({ err: e }, m) };
+  const kbDeps = kbDepsOf(app);
 
   async function siteAccess(siteId: string, userId: string, min: "agent" | "admin") {
     assertUuid(siteId, "Site not found");
@@ -74,6 +76,8 @@ export async function aiRoutes(app: FastifyInstance) {
     const preset = presetFor(body.kind);
     const baseUrl = body.baseUrl ?? preset.baseUrl;
     if (!baseUrl) throw badRequest("Enter the provider's base URL");
+    // On your own server a model on the local network (such as Ollama) is fine. Where strangers can sign up it isn't.
+    if (config.ALLOW_SIGNUP && body.baseUrl && !(await isPublicHost(new URL(baseUrl).hostname))) throw badRequest("That address is not allowed");
     const [row] = await sql<{ id: string }[]>`
       insert into llm_providers (workspace_id, kind, label, base_url, api_key_enc, api_key_last4)
       values (${req.params.wid}, ${body.kind}, ${body.label ?? preset.label}, ${baseUrl}, ${box.seal(body.apiKey)}, ${body.apiKey.slice(-4)})
@@ -102,9 +106,10 @@ export async function aiRoutes(app: FastifyInstance) {
     const [p] = await sql<{ workspace_id: string }[]>`select workspace_id from llm_providers where id = ${req.params.id}`;
     if (!p) throw notFound("Provider not found");
     await requireWorkspaceRole(sql, p.workspace_id, req.userId!, "admin");
-    const conn = (await loadProvider(sql, box, req.params.id))!;
     const started = Date.now();
     try {
+      const conn = await loadProvider(sql, box, req.params.id);
+      if (!conn) throw new Error("This provider was just removed");
       if (embedding) {
         const { vectors } = await embed(conn, model, ["test"], AbortSignal.timeout(20_000));
         return { ok: true, latencyMs: Date.now() - started, dimensions: vectors[0]?.length ?? 0 };
@@ -117,7 +122,7 @@ export async function aiRoutes(app: FastifyInstance) {
       });
       return { ok: true, latencyMs: Date.now() - started, reply: res.text.slice(0, 100) };
     } catch (err) {
-      return { ok: false, latencyMs: Date.now() - started, error: (err as Error).message.slice(0, 300) };
+      return { ok: false, latencyMs: Date.now() - started, error: errorMessage(err).slice(0, 300) };
     }
   });
 
@@ -148,9 +153,7 @@ export async function aiRoutes(app: FastifyInstance) {
     // A new embedding model means old vectors no longer match: re-index everything.
     if (prev.embeddingModel !== b.embeddingModel || prev.embeddingProviderId !== b.embeddingProviderId) {
       const sources = await sql<{ id: string }[]>`select id from kb_sources where site_id = ${req.params.id}`;
-      void (async () => {
-        for (const s of sources) await indexSource(kbDeps, s.id);
-      })();
+      indexInBackground(kbDeps, sources.map((s) => s.id));
     }
     return getSiteAi(sql, req.params.id);
   });
@@ -198,7 +201,7 @@ export async function aiRoutes(app: FastifyInstance) {
       try {
         urls = sitemapUrls((await safeFetchText(b.url, kbDeps.fetchOptions)).text, b.limit);
       } catch (err) {
-        throw badRequest(`Could not read the sitemap: ${(err as Error).message}`);
+        throw badRequest(`Could not read the sitemap: ${errorMessage(err)}`);
       }
       if (!urls.length) throw badRequest("No page links found in that sitemap");
       const existing = new Set(
@@ -210,9 +213,7 @@ export async function aiRoutes(app: FastifyInstance) {
       }
     }
     // Index in the background, one source at a time.
-    void (async () => {
-      for (const r of rows) await indexSource(kbDeps, r.id);
-    })();
+    indexInBackground(kbDeps, rows.map((r) => r.id));
     reply.code(201);
     return { added: rows.length, ids: rows.map((r) => r.id) };
   });
@@ -240,13 +241,11 @@ export async function aiRoutes(app: FastifyInstance) {
           insert into kb_sources (site_id, kind, title, content, file_name) values (${req.params.id}, 'file', ${title}, ${text}, ${fileName}) returning id`;
         added.push({ id: r!.id, fileName });
       } catch (err) {
-        failed.push({ fileName, error: (err as Error).message.slice(0, 300) });
+        failed.push({ fileName, error: errorMessage(err).slice(0, 300) });
       }
     }
     if (!added.length && !failed.length) throw badRequest("No file received");
-    void (async () => {
-      for (const a of added) await indexSource(kbDeps, a.id);
-    })();
+    indexInBackground(kbDeps, added.map((a) => a.id));
     reply.code(added.length ? 201 : 400);
     return { added, failed };
   });
@@ -265,9 +264,10 @@ export async function aiRoutes(app: FastifyInstance) {
     await siteAccess(await sourceSite(req.params.id), req.userId!, "admin");
     const b = editSchema.parse(req.body);
     const [s] = await sql<{ kind: string }[]>`select kind from kb_sources where id = ${req.params.id}`;
-    if (s!.kind === "url") throw badRequest("Web pages update from the website. Use Refresh instead.");
+    if (!s) throw notFound("Source not found");
+    if (s.kind === "url") throw badRequest("Web pages update from the website. Use Refresh instead.");
     await sql`update kb_sources set title = ${b.title}, content = ${b.content}, updated_at = now() where id = ${req.params.id}`;
-    void indexSource(kbDeps, req.params.id);
+    indexInBackground(kbDeps, [req.params.id]);
     return { ok: true };
   });
 
@@ -279,7 +279,7 @@ export async function aiRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string } }>("/kb/sources/:id/reindex", async (req) => {
     await siteAccess(await sourceSite(req.params.id), req.userId!, "admin");
-    void indexSource(kbDeps, req.params.id);
+    indexInBackground(kbDeps, [req.params.id]);
     return { ok: true };
   });
 
@@ -298,7 +298,7 @@ export async function aiRoutes(app: FastifyInstance) {
     try {
       return await previewAnswer(app, req.params.id, messages);
     } catch (err) {
-      throw badRequest((err as Error).message.slice(0, 300));
+      throw badRequest(errorMessage(err).slice(0, 300));
     }
   });
 
@@ -311,7 +311,7 @@ export async function aiRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/sites/:id/usage", async (req) => {
     await siteAccess(req.params.id, req.userId!, "admin");
     return sql`select kind, provider_kind as "provider", model, count(*)::int as calls,
-        sum(input_tokens)::int as "inputTokens", sum(output_tokens)::int as "outputTokens"
+        sum(input_tokens)::float8 as "inputTokens", sum(output_tokens)::float8 as "outputTokens"
       from usage_events where site_id = ${req.params.id} and created_at >= date_trunc('month', now())
       group by kind, provider_kind, model order by 4 desc`;
   });

@@ -146,7 +146,7 @@ async function kpis(sql: Sql, s: Scope, from: string, to: string) {
     from widget_daily d join sites s on s.id = d.site_id
     where s.workspace_id = ${s.workspaceId} ${siteFilter("d.site_id")} and d.day between ${from}::date and ${to}::date`;
   const [u] = await sql`
-    select coalesce(sum(input_tokens + output_tokens), 0)::bigint as tokens
+    select coalesce(sum(input_tokens::bigint + output_tokens), 0)::float8 as tokens
     from usage_events e join sites s on s.id = e.site_id
     where s.workspace_id = ${s.workspaceId} ${siteFilter("e.site_id")} and e.created_at >= ${start} and e.created_at < ${end}`;
   const [l] = await sql`
@@ -272,7 +272,7 @@ export async function buildAnalytics(sql: Sql, args: Scope & { range: Range }) {
     with c as (${c}) select coalesce(device, 'unknown') as device, count(*)::int as n from c group by 1 order by 2 desc`;
 
   const usage = await sql`
-    select e.model, e.kind, sum(e.input_tokens)::bigint as input, sum(e.output_tokens)::bigint as output, count(*)::int as calls
+    select e.model, e.kind, sum(e.input_tokens)::float8 as input, sum(e.output_tokens)::float8 as output, count(*)::int as calls
     from usage_events e join sites s on s.id = e.site_id
     where s.workspace_id = ${s.workspaceId} ${siteFilter("e.site_id")} and e.created_at >= ${start} and e.created_at < ${end}
     group by 1, 2 order by 3 desc`;
@@ -286,23 +286,21 @@ export async function buildAnalytics(sql: Sql, args: Scope & { range: Range }) {
     left join lateral (select name, email, phone from leads where conversation_id = c.id order by created_at desc limit 1) l on true
     where c.insights->>'readiness' in ('hot', 'warm') order by (c.insights->>'readiness' = 'hot') desc, c.last_message_at desc limit 15`;
 
-  const n = (rows: Record<string, unknown>[]) => rows.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === "string" && /^\d+(\.\d+)?$/.test(v) && k !== "key" ? Number(v) : v])));
-
   return {
     range: { ...range, timezone: s.tz },
     settings: { missedAfterMinutes: MISSED_AFTER_MINUTES },
     current,
     previous,
-    daily: n(daily),
-    heatmap: n(heatmap),
-    handoffReasons: n(handoffReasons),
-    insights: { topics: n(topics), intents: n(intents), outcomes: n(outcomes), sentiment: n(sentiment), readiness: n(readiness), services: n(services) },
+    daily,
+    heatmap,
+    handoffReasons,
+    insights: { topics, intents, outcomes, sentiment, readiness, services },
     knowledgeGaps,
-    team: n(team),
-    sites: n(sites),
-    pages: n(pages),
-    devices: n(devices),
-    usage: n(usage),
+    team,
+    sites,
+    pages,
+    devices,
+    usage,
     hotLeads,
   };
 }
@@ -325,8 +323,13 @@ async function conversationRows(sql: Sql, s: Scope & { from: string; to: string 
 export function toCsv(rows: Record<string, unknown>[]): string {
   if (!rows.length) return "﻿no chats in this period\n";
   const cols = Object.keys(rows[0]!);
+  const text = (v: unknown): string => {
+    if (v === null || v === undefined) return "";
+    if (typeof v === "string") return v;
+    return v instanceof Date ? v.toISOString() : JSON.stringify(v);
+  };
   const cell = (v: unknown) => {
-    let s = v === null || v === undefined ? "" : v instanceof Date ? v.toISOString() : String(v);
+    let s = text(v);
     if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };

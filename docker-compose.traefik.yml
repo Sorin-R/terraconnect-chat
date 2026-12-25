@@ -6,6 +6,8 @@ services:
     ports: !reset []
     environment:
       CADDY_ADDRESS: ":80"
+      # Traefik passes on each visitor's address; without this they would all share one rate limit.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-private_ranges}
     networks: [default, traefik]
     labels:
       traefik.enable: "true"

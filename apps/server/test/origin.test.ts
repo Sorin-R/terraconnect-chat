@@ -16,7 +16,7 @@ describe("originAllowed", () => {
     ["not a url", false],
     [undefined, false],
   ])("%s -> %s", (origin, expected) => {
-    expect(originAllowed(origin as string | undefined, domains)).toBe(expected);
+    expect(originAllowed(origin, domains)).toBe(expected);
   });
 
   it("allows localhost only when the dev flag is on", () => {

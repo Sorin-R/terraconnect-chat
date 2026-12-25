@@ -11,7 +11,11 @@ export type SenderType = (typeof SENDER_TYPES)[number];
 
 export const MAX_MESSAGE_LENGTH = 4000;
 
-export const messageBodySchema = z.string().trim().min(1).max(MAX_MESSAGE_LENGTH);
+/** NUL characters are dropped: the database can't store them. */
+export const messageBodySchema = z
+  .string()
+  .transform((s) => s.replaceAll("\0", ""))
+  .pipe(z.string().trim().min(1).max(MAX_MESSAGE_LENGTH));
 
 export const loginSchema = z.object({
   email: z.string().trim().toLowerCase().email(),
@@ -40,8 +44,10 @@ export const siteSettingsSchema = z
     greeting: z.string().max(500),
     position: z.enum(["right", "left"]),
     title: z.string().max(80),
-    /** "dark" suits dark websites (dark panel, light text); "light" is the default. */
-    /** "auto" follows the website's own light/dark mode (data-theme, a dark/light class, its background, then the OS). */
+    /**
+     * "dark" suits dark websites (dark panel, light text); "light" is the default.
+     * "auto" follows the website's own light/dark mode (data-theme, a dark/light class, its background, then the OS).
+     */
     theme: z.enum(["light", "dark", "auto"]),
     /** Name shown on AI replies and used by the AI to introduce itself, e.g. "Pip". */
     assistantName: z.string().trim().max(40),
@@ -81,11 +87,30 @@ export const updateConversationSchema = z.object({
   excludeFromAnalytics: z.boolean().optional(),
 });
 
+const MAX_PAGE_URL = 2000;
+
+/**
+ * The page a visitor is on, as shown (and linked) to agents: only http and https addresses. A very long address
+ * loses its query string. Anything else becomes undefined, because a strange page address must not stop the chat.
+ */
+export function cleanPageUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
+    if (url.href.length <= MAX_PAGE_URL) return url.href;
+    const short = url.origin + url.pathname;
+    return short.length <= MAX_PAGE_URL ? short : url.origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export const visitorSessionSchema = z.object({
-  visitorToken: z.string().optional(),
+  visitorToken: z.string().max(2000).optional(),
   name: z.string().trim().max(120).optional(),
   email: z.string().trim().toLowerCase().email().optional(),
-  pageUrl: z.string().url().max(2000).optional(),
+  pageUrl: z.unknown().optional().transform(cleanPageUrl),
 });
 
 /** Socket.IO event names shared by server, widget, admin and mobile app. */
@@ -95,10 +120,8 @@ export const EVENTS = {
   messageRead: "message:read",
   typing: "typing",
   conversationUpdated: "conversation:updated",
-  conversationJoin: "conversation:join",
-  conversationLeave: "conversation:leave",
   error: "error",
-  /** AI reply streaming to the widget: { streamId, delta } then { streamId, messageId }. */
+  /** AI reply streaming to the widget: { streamId, delta } then { streamId, messageId } (messageId null: drop what was streamed). */
   aiDelta: "ai:delta",
   aiDone: "ai:done",
   /** Visitor pressed "Talk to a person". */
@@ -107,6 +130,8 @@ export const EVENTS = {
   handoff: "handoff",
   /** Visitor ended the chat from the widget. Server also sends conversation:updated { conversationId, status } to the visitor. */
   conversationEnd: "conversation:end",
+  /** A form card changed: { messageId, status }. */
+  formStatus: "form:status",
 } as const;
 
 export interface MessageDTO {

@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { api, setSession } from "../api";
+import { useState, type FormEvent } from "react";
+import { api, errorText, setSession } from "../api";
 import type { Me } from "../App";
 
 export function AccountPage({ me }: { me: Me }) {
@@ -7,7 +7,7 @@ export function AccountPage({ me }: { me: Me }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  async function submit(e: React.FormEvent) {
+  async function submit(e: FormEvent) {
     e.preventDefault();
     if (form.newPassword !== form.repeat) return setError("The new passwords don't match.");
     setBusy(true);
@@ -17,7 +17,7 @@ export function AccountPage({ me }: { me: Me }) {
       alert("Password changed. Please sign in again with the new password.");
       setSession(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not change the password");
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -29,7 +29,7 @@ export function AccountPage({ me }: { me: Me }) {
       <p className="muted small">
         {me.user.name} · {me.user.email}
       </p>
-      <form onSubmit={submit}>
+      <form onSubmit={(e) => void submit(e)}>
         <h3>Change password</h3>
         <label>Current password<input type="password" autoComplete="current-password" required value={form.currentPassword} onChange={(e) => setForm({ ...form, currentPassword: e.target.value })} /></label>
         <label>New password (10 characters or more)<input type="password" autoComplete="new-password" minLength={10} required value={form.newPassword} onChange={(e) => setForm({ ...form, newPassword: e.target.value })} /></label>

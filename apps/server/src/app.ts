@@ -1,7 +1,3 @@
-import { runInsightsSweep } from "./ai/insights.js";
-import { closeIdleConversations } from "./services/chat.js";
-import { deliverQueued } from "./services/forms.js";
-import { formRoutes } from "./routes/forms.js";
 import { readFile } from "node:fs/promises";
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
@@ -9,29 +5,37 @@ import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
 import multipart from "@fastify/multipart";
 import { ZodError } from "zod";
+import { runInsightsSweep } from "./ai/insights.js";
+import { resumeIndexing } from "./ai/kb.js";
 import type { Config } from "./config.js";
 import type { Sql } from "./db/index.js";
 import "./context.js";
 import { TokenService } from "./lib/auth.js";
+import { every, inBackground } from "./lib/background.js";
 import { SecretBox } from "./lib/crypto.js";
-import { expoTransport, PushService, type PushTransport } from "./services/push.js";
-import { BackupService } from "./services/backup.js";
-import { backupRoutes } from "./routes/backups.js";
-import { analyticsRoutes } from "./routes/analytics.js";
-import { deviceRoutes } from "./routes/devices.js";
 import { HttpError } from "./lib/errors.js";
 import { attachRealtime } from "./realtime/index.js";
 import { aiRoutes } from "./routes/ai.js";
+import { analyticsRoutes } from "./routes/analytics.js";
 import { authRoutes } from "./routes/auth.js";
+import { backupRoutes } from "./routes/backups.js";
 import { conversationRoutes } from "./routes/conversations.js";
+import { deviceRoutes } from "./routes/devices.js";
+import { formRoutes } from "./routes/forms.js";
 import { siteRoutes } from "./routes/sites.js";
 import { widgetRoutes } from "./routes/widget.js";
 import { workspaceRoutes } from "./routes/workspaces.js";
+import { BackupService } from "./services/backup.js";
+import { closeIdleConversations } from "./services/chat.js";
+import { deliverQueued } from "./services/forms.js";
+import { expoTransport, PushService, type PushTransport } from "./services/push.js";
 
 export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?: PushTransport } = {}): Promise<FastifyInstance> {
   const app = Fastify({
     logger: config.NODE_ENV === "test" ? false : { level: config.NODE_ENV === "production" ? "info" : "debug" },
-    trustProxy: true,
+    // Believe X-Forwarded-For only from the reverse proxy next to us (a private address), so
+    // visitors can't fake their IP to get around the rate limits.
+    trustProxy: "loopback,linklocal,uniquelocal",
     bodyLimit: 2 * 1024 * 1024,
   });
   app.decorate("ctx", {
@@ -40,7 +44,7 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
     tokens: new TokenService(config.JWT_SECRET),
     box: new SecretBox(config.ENCRYPTION_KEY),
     push: new PushService(sql, opts.pushTransport ?? expoTransport(config.EXPO_ACCESS_TOKEN), app.log),
-    backups: new BackupService(config.BACKUP_DIR, config.DATABASE_URL, config.BACKUP_KEEP_DAYS),
+    backups: new BackupService(config.BACKUP_DIR, config.DATABASE_URL, config.BACKUP_KEEP_DAYS, config.TIMEZONE),
   });
 
   await app.register(helmet, { contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: "cross-origin" } });
@@ -52,7 +56,7 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
   await app.register(cors, {
     origin: (origin, cb) => cb(null, !origin || adminOrigins.includes(origin)),
     credentials: false,
-    methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     hook: "preHandler",
   });
 
@@ -61,6 +65,9 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
       return reply.code(400).send({ error: "validation_error", message: "Invalid input", issues: err.issues });
     }
     if (err instanceof HttpError) return reply.code(err.statusCode).send({ error: err.code, message: err.message });
+    // Text the database can't store, such as a NUL character: the sender's mistake, not ours.
+    const pgCode = (err as { code?: unknown }).code;
+    if (pgCode === "22021" || pgCode === "22P05") return reply.code(400).send({ error: "validation_error", message: "The text contains characters that can't be saved" });
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status < 500) return reply.code(status).send({ error: "error", message: (err as Error).message });
     req.log.error(err);
@@ -98,60 +105,33 @@ export async function buildApp(config: Config, sql: Sql, opts: { pushTransport?:
   await app.register(widgetRoutes);
 
   app.ctx.io = attachRealtime(app);
-  // Re-alert phones when a chat waits for a person for more than 2 minutes.
-  const realert = config.NODE_ENV === "test" ? null : setInterval(() => void app.ctx.push.realertStale().catch((e) => app.log.warn(e)), 30_000);
-  realert?.unref();
-  // Nightly database backup after 02:00 London time (checked every 10 minutes).
-  const nightly =
-    config.NODE_ENV === "test"
-      ? null
-      : setInterval(async () => {
-          try {
-            if (await app.ctx.backups.nightlyDue()) {
-              const b = await app.ctx.backups.create("nightly");
-              app.log.info({ backup: b.name, size: b.size }, "nightly backup done");
-            }
-          } catch (err) {
-            app.log.error({ err }, "nightly backup failed");
-          }
-        }, 10 * 60_000);
-  nightly?.unref();
-  // Chat insights for Analytics: summarise finished chats in small batches.
-  let sweeping = false;
-  const insights =
-    config.NODE_ENV === "test"
-      ? null
-      : setInterval(async () => {
-          if (sweeping) return;
-          sweeping = true;
-          try {
-            await runInsightsSweep(app);
-          } catch (err) {
-            app.log.warn({ err }, "insights sweep failed");
-          } finally {
-            sweeping = false;
-          }
-        }, 2 * 60_000);
-  insights?.unref();
-  // End chats that have gone quiet (site setting, default 5 minutes).
-  const idleClose =
-    config.NODE_ENV === "test"
-      ? null
-      : setInterval(() => void closeIdleConversations(app.ctx.io, sql).catch((err) => app.log.warn({ err }, "idle close failed")), 30_000);
-  idleClose?.unref();
-  // Retry form requests whose email didn't go out yet (EmailJS down, or key added later).
-  const formRetry =
-    config.NODE_ENV === "test"
-      ? null
-      : setInterval(() => void deliverQueued(app).catch((err) => app.log.warn({ err }, "form retry failed")), 2 * 60_000);
-  formRetry?.unref();
+  const stopJobs = config.NODE_ENV === "test" ? [] : startJobs(app);
   app.addHook("onClose", async () => {
-    if (insights) clearInterval(insights);
-    if (idleClose) clearInterval(idleClose);
-    if (formRetry) clearInterval(formRetry);
-    if (realert) clearInterval(realert);
-    if (nightly) clearInterval(nightly);
-    app.ctx.io?.close();
+    for (const stop of stopJobs) stop();
+    await app.ctx.io?.close();
   });
   return app;
+}
+
+/** The recurring work of a running server. Each entry returned stops one job. */
+function startJobs(app: FastifyInstance): (() => void)[] {
+  const { sql, push, backups } = app.ctx;
+  // Knowledge that was being indexed when the server stopped would otherwise say "indexing" for ever.
+  inBackground(app.log, "resuming knowledge indexing", () => resumeIndexing(app));
+  return [
+    // Re-alert phones when a chat waits for a person for more than 2 minutes.
+    every(30_000, app.log, "re-alert", () => push.realertStale()),
+    // Nightly database backup after 02:00 local time (checked every 10 minutes).
+    every(10 * 60_000, app.log, "nightly backup", async () => {
+      if (!(await backups.nightlyDue())) return;
+      const b = await backups.create("nightly");
+      app.log.info({ backup: b.name, size: b.size }, "nightly backup done");
+    }),
+    // Chat insights for Analytics: summarise finished chats in small batches.
+    every(2 * 60_000, app.log, "insights sweep", () => runInsightsSweep(app)),
+    // End chats that have gone quiet (site setting, default 5 minutes).
+    every(30_000, app.log, "idle close", () => closeIdleConversations(app.ctx.io, sql, app.log)),
+    // Retry form requests that didn't go out yet (service down, or key added later).
+    every(2 * 60_000, app.log, "form retry", () => deliverQueued(app)),
+  ];
 }

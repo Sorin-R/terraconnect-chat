@@ -15,6 +15,7 @@ section { max-width:760px; }
 .auth { width:360px; }
 label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--muted); }
 input, select { font:inherit; padding:9px 10px; border:1px solid var(--line); border-radius:8px; color:var(--ink); }
+input[type="color"] { padding:3px; width:48px; height:36px; background:#fff; cursor:pointer; }
 button { font:inherit; padding:9px 14px; border-radius:8px; border:none; background:var(--accent); color:#fff; cursor:pointer; }
 button:disabled { opacity:.5; cursor:default; }
 button.secondary { background:#fff; color:var(--ink); border:1px solid var(--line); }
@@ -41,6 +42,7 @@ button.link { background:none; color:var(--accent); padding:0; text-align:left; 
 .bubble.in { background:#fff; align-self:flex-start; } .bubble.out { background:#d9fdd3; align-self:flex-end; }
 .meta { font-size:11px; color:var(--muted); text-align:right; margin-top:2px; }
 .ticks.read { color:#34b7f1; }
+.earlier { align-self:center; } .problem { padding:8px 16px; background:#fff; }
 .composer { display:flex; gap:8px; padding:10px; background:#f0f2f5; } .composer input { flex:1; }
 section.wide { max-width: 1000px; }
 .tabs.flat { padding: 0; border: none; margin: 12px 0; display: flex; flex-wrap: wrap; gap: 6px; }

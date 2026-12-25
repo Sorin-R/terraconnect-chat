@@ -1,19 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { messageBodySchema, visitorSessionSchema, type SiteSettings } from "@tc/shared";
+import { messageBodySchema, visitorSessionSchema, type ConversationDTO, type SiteSettings } from "@tc/shared";
 import { z } from "zod";
 import { bearer } from "../lib/access.js";
 import { originAllowed } from "../lib/origin.js";
 import { forbidden, notFound, unauthorized } from "../lib/errors.js";
-import { scheduleAiTurn } from "../ai/engine.js";
+import { requestHuman, scheduleAiTurn } from "../ai/engine.js";
 import { cancelSubmission, confirmSubmission } from "../services/forms.js";
-import {
-  broadcastMessage,
-  createMessage,
-  getConversation,
-  listMessages,
-  openConversationForVisitor,
-  endConversationByVisitor,
-} from "../services/chat.js";
+import { addVisitorMessage, broadcastMessage, endConversationByVisitor, forVisitor, getConversation, listMessages } from "../services/chat.js";
+import type { PushEvent } from "../services/push.js";
 
 interface SiteRow {
   id: string;
@@ -147,7 +141,7 @@ export async function widgetRoutes(app: FastifyInstance) {
         visitorId,
         visitorToken: await tokens.signVisitor(visitorId, site.id),
         conversationId: conv[0]?.id ?? null,
-        messages: conv[0] ? await listMessages(sql, conv[0].id) : [],
+        messages: conv[0] ? (await listMessages(sql, conv[0].id)).map(forVisitor) : [],
       };
     },
   );
@@ -198,6 +192,18 @@ export async function widgetRoutes(app: FastifyInstance) {
     },
   );
 
+  /** "Talk to a person" when the WebSocket is unavailable. */
+  app.post<{ Params: { siteKey: string } }>(
+    "/widget/:siteKey/human",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const site = await loadSite(req, req.params.siteKey);
+      cors(req, reply);
+      const visitorId = await visitorFromToken(req, site);
+      return requestHuman(app, site.workspace_id, visitorId);
+    },
+  );
+
   /** REST fallback for "End chat" when the WebSocket is unavailable. */
   app.post<{ Params: { siteKey: string } }>(
     "/widget/:siteKey/end",
@@ -219,24 +225,28 @@ export async function visitorSend(
   body: string,
   clientId?: string,
 ) {
-  const { sql, io } = app.ctx;
-  const conversationId = await openConversationForVisitor(sql, siteId, visitorId);
-  const result = await createMessage(sql, { conversationId, senderType: "visitor", body, clientId });
+  const { sql, io, push } = app.ctx;
+  const { conversationId, message, created } = await addVisitorMessage(sql, siteId, visitorId, body, clientId);
   await sql`update visitors set last_seen_at = now() where id = ${visitorId}`;
-  const conversation = (await getConversation(sql, conversationId))!;
-  if (result.created) {
-    broadcastMessage(io, workspaceId, conversation, result.message);
+  const conversation = await getConversation(sql, conversationId);
+  if (created && conversation) {
+    broadcastMessage(io, workspaceId, conversation, message);
     if (conversation.status === "ai") scheduleAiTurn(app, conversationId);
-    const [{ n }] = await sql<{ n: number }[]>`select count(*)::int as n from messages where conversation_id = ${conversationId} and sender_type = 'visitor'`;
-    const who = conversation.visitorName ?? conversation.visitorEmail ?? "Visitor";
-    const site = conversation.siteName ?? "Website";
-    const ev =
-      n === 1
-        ? conversation.status === "ai"
-          ? { type: "new_chat" as const, title: `New chat on ${site}`, body: `${who}: ${body}` }
-          : { type: "handoff" as const, title: `New chat on ${site}, needs a person`, body: `${who}: ${body}` }
-        : { type: "message" as const, assigneeId: conversation.assigneeId, status: conversation.status, title: `${who} · ${site}`, body };
-    void app.ctx.push.notify({ ...ev, conversationId, workspaceId } as Parameters<typeof app.ctx.push.notify>[0]);
+    const [{ n }] = await sql<[{ n: number }]>`select count(*)::int as n from messages where conversation_id = ${conversationId} and sender_type = 'visitor'`;
+    void push.notify(visitorMessageAlert(conversation, workspaceId, body, n === 1));
   }
-  return { conversationId, message: result.message };
+  return { conversationId, message: forVisitor(message) };
+}
+
+/** The phone alert for a visitor's message: a new chat (with the AI, or waiting for a person), or one more message. */
+function visitorMessageAlert(conversation: ConversationDTO, workspaceId: string, body: string, isFirst: boolean): PushEvent {
+  const who = conversation.visitorName ?? conversation.visitorEmail ?? "Visitor";
+  const site = conversation.siteName ?? "Website";
+  const chat = { conversationId: conversation.id, workspaceId };
+  if (!isFirst) {
+    return { ...chat, type: "message", assigneeId: conversation.assigneeId, status: conversation.status, title: `${who} · ${site}`, body };
+  }
+  return conversation.status === "ai"
+    ? { ...chat, type: "new_chat", title: `New chat on ${site}`, body: `${who}: ${body}` }
+    : { ...chat, type: "handoff", title: `New chat on ${site}, needs a person`, body: `${who}: ${body}` };
 }

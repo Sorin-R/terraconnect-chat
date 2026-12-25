@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { api, ApiError, loadSession, login, logout, onSessionChange, type Session } from "./api";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { AppState } from "react-native";
+import { api, errorText, getSession, loadSession, login, logout, onSessionChange, type Session } from "./api";
 import { unregisterPush } from "./push";
 import type { Me } from "./types";
 
@@ -9,14 +10,17 @@ interface AuthState {
   session: Session | null;
   me: Me | null;
   workspaceId: string | null;
+  /** Why the account could not be loaded. It is tried again by itself. */
+  problem: string | null;
   setWorkspaceId: (id: string) => void;
   signIn: (server: string, email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
-  reloadMe: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
 const WS_KEY = "tc_workspace";
+const RETRY_FIRST_MS = 3000;
+const RETRY_MAX_MS = 60_000;
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
@@ -24,51 +28,80 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null);
   const [workspaceId, setWs] = useState<string | null>(null);
 
-  const reloadMe = useCallback(async () => {
-    try {
-      const m = await api<Me>("/me");
-      setMe(m);
-      const saved = await SecureStore.getItemAsync(WS_KEY).catch(() => null);
-      setWs(m.workspaces.find((w) => w.id === saved)?.id ?? m.workspaces[0]?.id ?? null);
-    } catch (e) {
-      // Offline at start: keep the stored session and let the screens retry.
-      if (!(e instanceof ApiError) || e.status !== 0) throw e;
-    }
+  const [problem, setProblem] = useState<string | null>(null);
+
+  /** Loads who is signed in and picks their workspace. */
+  const loadMe = useCallback(async () => {
+    const userId = getSession()?.userId;
+    if (!userId) return;
+    const [m, saved] = await Promise.all([api<Me>("/me"), SecureStore.getItemAsync(WS_KEY).catch(() => null)]);
+    if (getSession()?.userId !== userId) return; // signed out meanwhile
+    setMe(m);
+    setWs(m.workspaces.find((w) => w.id === saved)?.id ?? m.workspaces[0]?.id ?? null);
+    setProblem(m.workspaces.length ? null : "Your account isn't part of a team any more. Ask the owner of the chat to add you again.");
   }, []);
 
   useEffect(() => {
     const off = onSessionChange((s) => {
       setSession(s);
-      if (!s) setMe(null);
+      if (s) return;
+      setMe(null);
+      setWs(null);
+      setProblem(null);
     });
-    loadSession()
-      .then(async (s) => {
-        setSession(s);
-        if (s) await reloadMe().catch(() => {});
-      })
+    void loadSession()
+      .then(setSession)
       .finally(() => setReady(true));
     return off;
-  }, [reloadMe]);
+  }, []);
 
-  const value: AuthState = {
-    ready,
-    session,
-    me,
-    workspaceId,
-    setWorkspaceId: (id) => {
-      setWs(id);
-      SecureStore.setItemAsync(WS_KEY, id).catch(() => {});
-    },
-    signIn: async (server, email, password) => {
-      await login(server, email, password);
-      await reloadMe();
-    },
-    signOut: async () => {
-      await unregisterPush();
-      await logout();
-    },
-    reloadMe,
-  };
+  // The app may start without internet. Keep the stored session and try until the server answers.
+  const signedIn = !!session;
+  useEffect(() => {
+    if (!signedIn || me) return;
+    let stopped = false;
+    let delay = RETRY_FIRST_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = () => {
+      clearTimeout(timer);
+      loadMe().catch((e: unknown) => {
+        if (stopped || !getSession()) return;
+        setProblem(errorText(e));
+        clearTimeout(timer);
+        timer = setTimeout(attempt, delay);
+        delay = Math.min(delay * 2, RETRY_MAX_MS);
+      });
+    };
+    attempt();
+    const sub = AppState.addEventListener("change", (s) => {
+      if (s === "active") attempt();
+    });
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      sub.remove();
+    };
+  }, [signedIn, me, loadMe]);
+
+  const value = useMemo<AuthState>(
+    () => ({
+      ready,
+      session,
+      me,
+      workspaceId,
+      problem,
+      setWorkspaceId: (id) => {
+        setWs(id);
+        SecureStore.setItemAsync(WS_KEY, id).catch(() => {});
+      },
+      signIn: login,
+      signOut: async () => {
+        await unregisterPush();
+        await logout();
+      },
+    }),
+    [ready, session, me, workspaceId, problem],
+  );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 

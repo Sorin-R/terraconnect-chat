@@ -281,8 +281,8 @@ describe("Terra Forms delivery", () => {
     const bad = await req("POST", `/sites/${site.id}/forms/terra-import`, { endpointUrl: "https://desk.example/f/x" });
     expect(bad.statusCode).toBe(400);
     const { terraImport } = await import("../src/services/forms.js");
-    await expect(terraImport(`${mock.url}/f/chat1`, "tf_wrong0000000000000000")).rejects.toThrow(/didn't accept the key/);
-    const r = await terraImport(`${mock.url}/f/chat1`, KEY);
+    await expect(terraImport(`${mock.url}/f/chat1`, "tf_wrong0000000000000000", true)).rejects.toThrow(/didn't accept the key/);
+    const r = await terraImport(`${mock.url}/f/chat1`, KEY, true);
     expect(r.name).toBe("Website chat enquiry");
     expect(r.skipped).toEqual(["I agree"]);
     fields = r.fields;

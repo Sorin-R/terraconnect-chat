@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import type { SiteDTO } from "@tc/shared";
-import { api, apiUrl, freshAccessToken } from "../api";
+import { apiDownload } from "../api";
+import { daysBefore, fmtDuration, isoDate } from "../format";
+import { useAction, useApi } from "../hooks";
 
 // ---------------------------------------------------------------- data shape (GET /workspaces/:id/analytics)
 
 type Kpis = Record<string, number | null>;
-interface Row {
-  [k: string]: string | number | null;
-}
 interface Analytics {
   range: { from: string; to: string; prevFrom: string; prevTo: string; days: number; timezone: string };
   settings: { missedAfterMinutes: number };
@@ -46,17 +46,9 @@ const fmtN = (v: number | null | undefined) => (v === null || v === undefined ? 
 const pct = (part: number | null | undefined, whole: number | null | undefined) =>
   whole ? Math.round(((part ?? 0) / whole) * 1000) / 10 : null;
 const fmtPct = (v: number | null) => (v === null ? "–" : `${v % 1 === 0 ? v : v.toFixed(1)}%`);
-function fmtDuration(sec: number | null | undefined): string {
-  if (sec === null || sec === undefined) return "–";
-  if (sec < 60) return `${Math.round(sec)}s`;
-  if (sec < 3600) return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
-  if (sec < 86400) return `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m`;
-  return `${(sec / 86400).toFixed(1)}d`;
-}
 const compact = (v: number) => new Intl.NumberFormat("en-GB", { notation: "compact", maximumFractionDigits: 1 }).format(v);
 const dayLabel = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 const when = (d: string | null) => (d ? new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
-const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 const LABELS: Record<string, string> = {
   visitor_request: "Visitor asked for a person",
@@ -100,44 +92,25 @@ const label = (k: string) => LABELS[k] ?? k;
 type Preset = "7" | "30" | "90" | "month" | "custom";
 
 export function AnalyticsPage({ workspaceId }: { workspaceId: string }) {
-  const [sites, setSites] = useState<SiteDTO[]>([]);
+  const sites = useApi<SiteDTO[]>(`/workspaces/${workspaceId}/sites`).data ?? [];
   const [siteId, setSiteId] = useState("");
   const [preset, setPreset] = useState<Preset>("30");
-  const [custom, setCustom] = useState({ from: iso(new Date(Date.now() - 29 * 86400000)), to: iso(new Date()) });
-  const [data, setData] = useState<Analytics | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [custom, setCustom] = useState(() => ({ from: isoDate(daysBefore(new Date(), 29)), to: isoDate(new Date()) }));
 
   const range = useMemo(() => {
     const today = new Date();
     if (preset === "custom") return custom;
-    if (preset === "month") return { from: iso(new Date(today.getFullYear(), today.getMonth(), 1)), to: iso(today) };
-    return { from: iso(new Date(today.getTime() - (Number(preset) - 1) * 86400000)), to: iso(today) };
+    if (preset === "month") return { from: isoDate(new Date(today.getFullYear(), today.getMonth(), 1)), to: isoDate(today) };
+    return { from: isoDate(daysBefore(today, Number(preset) - 1)), to: isoDate(today) };
   }, [preset, custom]);
   const qs = `from=${range.from}&to=${range.to}${siteId ? `&siteId=${siteId}` : ""}`;
 
-  useEffect(() => {
-    api<SiteDTO[]>(`/workspaces/${workspaceId}/sites`).then(setSites, () => {});
-  }, [workspaceId]);
+  // An empty date box (while a date is being typed) is not a period to ask for.
+  const { data, error, loading } = useApi<Analytics>(range.from && range.to ? `/workspaces/${workspaceId}/analytics?${qs}` : null);
 
-  const load = () => {
-    setLoading(true);
-    setError(null);
-    api<Analytics>(`/workspaces/${workspaceId}/analytics?${qs}`)
-      .then(setData, (e) => setError(e.message))
-      .finally(() => setLoading(false));
-  };
-  useEffect(load, [workspaceId, qs]);
-
-  async function exportCsv() {
-    const token = await freshAccessToken();
-    const res = await fetch(`${apiUrl}/workspaces/${workspaceId}/analytics/conversations.csv?${qs}`, { headers: { authorization: `Bearer ${token}` } });
-    if (!res.ok) return setError("Export failed");
-    const url = URL.createObjectURL(await res.blob());
-    const a = Object.assign(document.createElement("a"), { href: url, download: `chats-${range.from}-to-${range.to}.csv` });
-    a.click();
-    URL.revokeObjectURL(url);
-  }
+  const exporting = useAction();
+  const exportCsv = () =>
+    exporting.run(() => apiDownload(`/workspaces/${workspaceId}/analytics/conversations.csv?${qs}`, `chats-${range.from}-to-${range.to}.csv`));
 
   return (
     <div className="analytics">
@@ -178,13 +151,13 @@ export function AnalyticsPage({ workspaceId }: { workspaceId: string }) {
               </option>
             ))}
           </select>
-          <button className="secondary" onClick={exportCsv} disabled={!data}>
+          <button className="secondary" onClick={() => void exportCsv()} disabled={!data || exporting.busy}>
             Export CSV
           </button>
         </div>
       </div>
 
-      {error && <div className="card error">{error}</div>}
+      {(error ?? exporting.message) && <div className="card error">{error ?? exporting.message}</div>}
       {loading && !data && <div className="muted pad">Loading…</div>}
       {data && <Dashboard d={data} loading={loading} />}
     </div>
@@ -754,7 +727,7 @@ function TopicTable({ rows }: { rows: Analytics["insights"]["topics"] }) {
   );
 }
 
-const openChat = (id: string) => `/app/inbox?c=${id}`;
+const openChat = (id: string) => `/inbox?c=${id}`;
 
 function Gaps({ rows }: { rows: Analytics["knowledgeGaps"] }) {
   if (!rows.length) return <p className="muted small">Nothing here: the AI found knowledge for every question in this period.</p>;
@@ -778,7 +751,7 @@ function Gaps({ rows }: { rows: Analytics["knowledgeGaps"] }) {
             <td className="small">{g.sources.map((s) => why[s] ?? s).join(", ")}</td>
             <td className="small muted">{when(g.at)}</td>
             <td>
-              <a href={openChat(g.conversation_id)}>Open chat</a>
+              <Link to={openChat(g.conversation_id)}>Open chat</Link>
             </td>
           </tr>
         ))}
@@ -818,7 +791,7 @@ function LeadsTable({ rows }: { rows: Analytics["hotLeads"] }) {
             <td className="small">{r.summary}</td>
             <td className="small muted">{when(r.at)}</td>
             <td>
-              <a href={openChat(r.conversation_id)}>Open chat</a>
+              <Link to={openChat(r.conversation_id)}>Open chat</Link>
             </td>
           </tr>
         ))}
@@ -856,5 +829,3 @@ function TeamTable({ rows }: { rows: Analytics["team"] }) {
     </table>
   );
 }
-
-export type { Row };

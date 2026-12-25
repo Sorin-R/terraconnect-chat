@@ -1,10 +1,38 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { siteFormSchema, type SiteFormInput } from "@tc/shared";
 import { z } from "zod";
 import { agentAuth, assertUuid, requireWorkspaceRole, siteWorkspace } from "../lib/access.js";
-import { badRequest, notFound } from "../lib/errors.js";
-import { randomUUID } from "node:crypto";
-import { deliver, emailJsSend, terraAnswers, terraImport, terraSend, templateParams, toFormDTO, toSubmissionDTO, type FormRow } from "../services/forms.js";
+import { badRequest, errorMessage, notFound } from "../lib/errors.js";
+import {
+  deliver,
+  emailJsSend,
+  terraAnswers,
+  terraImport,
+  terraSend,
+  templateParams,
+  toFormDTO,
+  toSubmissionDTO,
+  type FormRow,
+  type SubmissionRow,
+} from "../services/forms.js";
+
+/** Made-up answers for a form's "Send a test", clearly marked as a test. */
+function sampleAnswers(form: FormRow): Record<string, string> {
+  const data: Record<string, string> = {};
+  for (const f of form.fields) {
+    if (f.type === "conversation") continue;
+    data[f.key] =
+      f.type === "email"
+        ? "test@example.com"
+        : f.type === "choice"
+          ? (f.options[0]?.value ?? "")
+          : f.type === "phone"
+            ? "+44 20 0000 0000"
+            : `TEST ${f.label}`;
+  }
+  return data;
+}
 
 /** Console API for the forms the AI fills in with visitors, and the requests they sent. */
 export async function formRoutes(app: FastifyInstance) {
@@ -99,9 +127,9 @@ export async function formRoutes(app: FastifyInstance) {
     }
     if (!key) throw badRequest("Paste the Terra Forms key first");
     try {
-      return await terraImport(body.endpointUrl, key);
+      return await terraImport(body.endpointUrl, key, config.CRAWL_ALLOW_PRIVATE);
     } catch (err) {
-      throw badRequest((err as Error).message);
+      throw badRequest(errorMessage(err));
     }
   });
 
@@ -112,29 +140,18 @@ export async function formRoutes(app: FastifyInstance) {
     if (form.delivery === "none") throw badRequest("This form is only saved in the console; there is nothing to test");
     if (form.delivery === "terraforms") {
       if (!form.endpoint_url || !form.api_key_enc) throw badRequest("Enter the Terra Forms address and key first");
-      const data: Record<string, string> = {};
-      for (const f of form.fields) {
-        if (f.type === "conversation") continue;
-        data[f.key] = f.type === "email" ? "test@example.com" : f.type === "choice" ? f.options[0]!.value : f.type === "phone" ? "+44 20 0000 0000" : `TEST ${f.label}`;
-      }
-      const answers = terraAnswers({ data, conversation_id: null }, form, { publicUrl: config.PUBLIC_URL });
+      const answers = terraAnswers({ data: sampleAnswers(form), conversation_id: null }, form, { publicUrl: config.PUBLIC_URL });
       try {
-        await terraSend(form.endpoint_url, box.open(form.api_key_enc), randomUUID(), answers);
+        await terraSend(form.endpoint_url, box.open(form.api_key_enc), randomUUID(), answers, config.CRAWL_ALLOW_PRIVATE);
       } catch (err) {
-        return { ok: false, error: (err as Error).message };
+        return { ok: false, error: errorMessage(err) };
       }
       return { ok: true };
     }
     if (!e.serviceId || !e.templateId || !e.publicKey || !form.emailjs_private_key_enc) throw badRequest("Fill in the EmailJS service, template, public key and private key first");
-    const data: Record<string, string> = {};
-    for (const f of form.fields) {
-      if (f.type === "conversation") continue;
-      data[f.key] =
-        f.type === "email" ? "test@example.com" : f.type === "choice" ? f.options[0]!.value : f.type === "phone" ? "+44 20 0000 0000" : `TEST ${f.label}`;
-    }
     const [site] = await sql<{ name: string | null }[]>`select settings->>'assistantName' as name from sites where id = ${form.site_id}`;
     const params = templateParams(
-      { id: "test", data, form_name: `TEST ${form.name}`, page_url: null, conversation_id: null, confirmed_at: new Date() },
+      { id: "test", data: sampleAnswers(form), form_name: `TEST ${form.name}`, page_url: null, conversation_id: null, confirmed_at: new Date() },
       form,
       { publicUrl: config.PUBLIC_URL, assistantName: site?.name?.trim() || "the AI assistant", timeZone: config.TIMEZONE },
     );
@@ -147,7 +164,7 @@ export async function formRoutes(app: FastifyInstance) {
         template_params: params,
       });
     } catch (err) {
-      return { ok: false, error: (err as Error).message };
+      return { ok: false, error: errorMessage(err) };
     }
     return { ok: true };
   });
@@ -157,9 +174,9 @@ export async function formRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string } }>("/sites/:id/form-submissions", async (req) => {
     await siteAccess(req.params.id, req.userId!, "agent");
     const { limit } = listQuery.parse(req.query);
-    const rows = await sql`select * from form_submissions where site_id = ${req.params.id} and status <> 'draft' and status <> 'cancelled'
+    const rows = await sql<SubmissionRow[]>`select * from form_submissions where site_id = ${req.params.id} and status <> 'draft' and status <> 'cancelled'
       order by created_at desc limit ${limit}`;
-    return rows.map((r) => toSubmissionDTO(r as never));
+    return rows.map(toSubmissionDTO);
   });
 
   /** Try a failed or waiting request again now. */
@@ -169,9 +186,10 @@ export async function formRoutes(app: FastifyInstance) {
     if (!sub) throw notFound("Request not found");
     await siteAccess(sub.site_id, req.userId!, "admin");
     if (sub.status !== "failed" && sub.status !== "queued") throw badRequest("Only waiting or failed requests can be sent again");
-    await sql`update form_submissions set status = 'queued', attempts = 0 where id = ${sub.id}`;
+    await sql`update form_submissions set status = 'queued', attempts = 0 where id = ${sub.id} and status in ('failed', 'queued')`;
     const status = await deliver(app, sub.id);
-    const [row] = await sql`select * from form_submissions where id = ${sub.id}`;
-    return { status, submission: toSubmissionDTO(row as never) };
+    const [row] = await sql<SubmissionRow[]>`select * from form_submissions where id = ${sub.id}`;
+    if (!row) throw notFound("Request not found");
+    return { status, submission: toSubmissionDTO(row) };
   });
 }

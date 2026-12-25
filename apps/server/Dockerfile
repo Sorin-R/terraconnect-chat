@@ -13,7 +13,8 @@ COPY apps/server apps/server
 RUN pnpm --filter @tc/shared build && pnpm --filter @tc/widget build && pnpm --filter @tc/server build \
  && pnpm --filter @tc/server deploy --prod --legacy /out \
  && cp -r apps/server/dist /out/dist \
- && mkdir -p /out/public && cp packages/widget/dist/widget.js /out/public/widget.js
+ && mkdir -p /out/public && cp packages/widget/dist/widget.js /out/public/widget.js \
+ && chmod -R a+rX /out
 
 FROM node:22-alpine
 # pg_dump for the nightly and on-demand database backups (must match the Postgres 16 server).

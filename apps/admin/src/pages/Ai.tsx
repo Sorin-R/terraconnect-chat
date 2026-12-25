@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { SiteDTO } from "@tc/shared";
-import { api, apiUpload } from "../api";
+import { api, apiUpload, errorText } from "../api";
+import { useAction, useApi } from "../hooks";
 import { FormsTab } from "./Forms";
 
 interface Preset {
@@ -44,24 +45,37 @@ interface Source {
   answer: string | null;
 }
 
+interface Lead {
+  id: string;
+  name: string | null;
+  email: string | null;
+  phone: string | null;
+  company: string | null;
+  notes: string | null;
+  createdAt: string;
+}
+interface Usage {
+  kind: string;
+  provider: string;
+  model: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
 const TABS = ["Providers", "AI settings", "Skill", "Knowledge", "Forms", "Test chat", "Leads & usage"] as const;
 
 export function AiPage({ workspaceId }: { workspaceId: string }) {
-  const [sites, setSites] = useState<SiteDTO[]>([]);
-  const [siteId, setSiteId] = useState<string>("");
+  const [chosen, setSiteId] = useState("");
   const [tab, setTab] = useState<(typeof TABS)[number]>("Providers");
-  const [presets, setPresets] = useState<Preset[]>([]);
-  const [providers, setProviders] = useState<Provider[]>([]);
-
-  const loadProviders = () => api<Provider[]>(`/workspaces/${workspaceId}/llm-providers`).then(setProviders);
-  useEffect(() => {
-    api<SiteDTO[]>(`/workspaces/${workspaceId}/sites`).then((s) => {
-      setSites(s);
-      setSiteId((cur) => cur || s[0]?.id || "");
-    });
-    api<Preset[]>("/llm/presets").then(setPresets);
-    loadProviders();
-  }, [workspaceId]);
+  const sitesLoad = useApi<SiteDTO[]>(`/workspaces/${workspaceId}/sites`);
+  const presetsLoad = useApi<Preset[]>("/llm/presets");
+  const providersLoad = useApi<Provider[]>(`/workspaces/${workspaceId}/llm-providers`);
+  const sites = sitesLoad.data ?? [];
+  const presets = presetsLoad.data ?? [];
+  const providers = providersLoad.data ?? [];
+  const siteId = chosen || sites[0]?.id || "";
+  const error = sitesLoad.error ?? presetsLoad.error ?? providersLoad.error;
 
   return (
     <section className="wide">
@@ -81,8 +95,9 @@ export function AiPage({ workspaceId }: { workspaceId: string }) {
           <button key={t} className={t === tab ? "active" : ""} onClick={() => setTab(t)}>{t}</button>
         ))}
       </div>
-      {tab === "Providers" && <ProvidersTab workspaceId={workspaceId} presets={presets} providers={providers} reload={loadProviders} />}
-      {!siteId && tab !== "Providers" && <p className="muted">Add a website first.</p>}
+      {error && <div className="error">{error}</div>}
+      {tab === "Providers" && <ProvidersTab workspaceId={workspaceId} presets={presets} providers={providers} reload={providersLoad.reload} />}
+      {!siteId && sitesLoad.data && tab !== "Providers" && <p className="muted">Add a website first.</p>}
       {siteId && tab === "AI settings" && <SettingsTab key={siteId} siteId={siteId} providers={providers} presets={presets} />}
       {siteId && tab === "Skill" && <SkillTab key={siteId} siteId={siteId} />}
       {siteId && tab === "Knowledge" && <KnowledgeTab key={siteId} siteId={siteId} />}
@@ -98,31 +113,42 @@ function ProvidersTab({ workspaceId, presets, providers, reload }: { workspaceId
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [label, setLabel] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
+  const adding = useAction();
+  const removing = useAction();
   const [testModel, setTestModel] = useState<Record<string, string>>({});
   const [testResult, setTestResult] = useState<Record<string, string>>({});
   const preset = presets.find((p) => p.kind === kind);
 
-  async function add(e: FormEvent) {
+  function add(e: FormEvent) {
     e.preventDefault();
-    setMsg(null);
-    try {
+    void adding.run(async () => {
       await api(`/workspaces/${workspaceId}/llm-providers`, { method: "POST", body: { kind, apiKey, baseUrl: baseUrl || undefined, label: label || undefined } });
       setApiKey("");
       setBaseUrl("");
       setLabel("");
       reload();
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
+    });
+  }
+
+  function remove(p: Provider) {
+    if (!confirm(`Remove ${p.label}?`)) return;
+    void removing.run(async () => {
+      await api(`/llm-providers/${p.id}`, { method: "DELETE" });
+      reload();
+    });
   }
 
   async function test(p: Provider) {
     const pre = presets.find((x) => x.kind === p.kind);
     const model = testModel[p.id] || pre?.modelHint || "";
-    setTestResult((r) => ({ ...r, [p.id]: "Testing…" }));
-    const res = await api<{ ok: boolean; latencyMs: number; reply?: string; error?: string }>(`/llm-providers/${p.id}/test`, { method: "POST", body: { model } });
-    setTestResult((r) => ({ ...r, [p.id]: res.ok ? `Works (${res.latencyMs} ms): "${res.reply}"` : `Failed: ${res.error}` }));
+    const show = (text: string) => setTestResult((r) => ({ ...r, [p.id]: text }));
+    show("Testing…");
+    try {
+      const res = await api<{ ok: boolean; latencyMs: number; reply?: string; error?: string }>(`/llm-providers/${p.id}/test`, { method: "POST", body: { model } });
+      show(res.ok ? `Works (${res.latencyMs} ms): "${res.reply}"` : `Failed: ${res.error}`);
+    } catch (err) {
+      show(`Failed: ${errorText(err)}`);
+    }
   }
 
   return (
@@ -138,18 +164,19 @@ function ProvidersTab({ workspaceId, presets, providers, reload }: { workspaceId
               <td>
                 <div className="row">
                   <input placeholder={presets.find((x) => x.kind === p.kind)?.modelHint} value={testModel[p.id] ?? ""} onChange={(e) => setTestModel({ ...testModel, [p.id]: e.target.value })} />
-                  <button className="secondary" onClick={() => test(p)}>Test</button>
+                  <button className="secondary" onClick={() => void test(p)} disabled={testResult[p.id] === "Testing…"}>Test</button>
                 </div>
                 {testResult[p.id] && <div className="small">{testResult[p.id]}</div>}
               </td>
               <td>
-                <button className="danger" onClick={async () => { if (confirm(`Remove ${p.label}?`)) { await api(`/llm-providers/${p.id}`, { method: "DELETE" }); reload(); } }}>Remove</button>
+                <button className="danger" onClick={() => remove(p)}>Remove</button>
               </td>
             </tr>
           ))}
           {!providers.length && <tr><td colSpan={4} className="muted">No providers yet.</td></tr>}
         </tbody>
       </table>
+      {removing.message && <div className="error">{removing.message}</div>}
       <form className="card" onSubmit={add}>
         <h2>Add a provider</h2>
         <label>
@@ -163,19 +190,20 @@ function ProvidersTab({ workspaceId, presets, providers, reload }: { workspaceId
         <label>API key<input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} required minLength={8} autoComplete="off" /></label>
         <label>Name (optional)<input value={label} onChange={(e) => setLabel(e.target.value)} placeholder={preset?.label} /></label>
         <label>Base URL (optional)<input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={preset?.baseUrl || "https://…/v1"} required={kind === "custom"} /></label>
-        {msg && <div className="error">{msg}</div>}
-        <button>Add provider</button>
+        {adding.message && <div className="error">{adding.message}</div>}
+        <button disabled={adding.busy}>Add provider</button>
       </form>
     </>
   );
 }
 
 function SettingsTab({ siteId, providers, presets }: { siteId: string; providers: Provider[]; presets: Preset[] }) {
-  const [cfg, setCfg] = useState<AiConfig | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  useEffect(() => void api<AiConfig>(`/sites/${siteId}/ai`).then(setCfg), [siteId]);
-  if (!cfg) return <p>Loading…</p>;
-  const set = (p: Partial<AiConfig>) => setCfg({ ...cfg, ...p });
+  const { data: saved, error } = useApi<AiConfig>(`/sites/${siteId}/ai`);
+  const [edited, setEdited] = useState<AiConfig | null>(null);
+  const saving = useAction();
+  const cfg = edited ?? saved;
+  if (!cfg) return error ? <p className="error">{error}</p> : <p>Loading…</p>;
+  const set = (p: Partial<AiConfig>) => setEdited({ ...cfg, ...p });
   const hint = (id: string | null, emb = false) => {
     const k = providers.find((p) => p.id === id)?.kind;
     const pre = presets.find((x) => x.kind === k);
@@ -183,15 +211,11 @@ function SettingsTab({ siteId, providers, presets }: { siteId: string; providers
   };
   const embProviders = providers.filter((p) => presets.find((x) => x.kind === p.kind)?.embeddings);
 
-  async function save() {
-    setMsg(null);
-    try {
-      setCfg(await api<AiConfig>(`/sites/${siteId}/ai`, { method: "PUT", body: cfg }));
-      setMsg("Saved");
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
-  }
+  const save = () =>
+    saving.run(async () => {
+      setEdited(await api<AiConfig>(`/sites/${siteId}/ai`, { method: "PUT", body: cfg }));
+      return "Saved";
+    });
 
   return (
     <div className="card">
@@ -235,88 +259,118 @@ function SettingsTab({ siteId, providers, presets }: { siteId: string; providers
         </label>
         <label>Embedding model<input value={cfg.embeddingModel ?? ""} onChange={(e) => set({ embeddingModel: e.target.value || null })} placeholder={hint(cfg.embeddingProviderId, true)} /></label>
       </div>
-      <label>Monthly token budget (empty = no limit)<input type="number" min="0" value={cfg.monthlyTokenBudget ?? ""} onChange={(e) => set({ monthlyTokenBudget: e.target.value ? Number(e.target.value) : null })} /></label>
+      <label>Monthly token budget (empty or 0 = no limit)<input type="number" min="0" value={cfg.monthlyTokenBudget ?? ""} onChange={(e) => set({ monthlyTokenBudget: e.target.value ? Number(e.target.value) : null })} /></label>
       <label className="check">
         <input type="checkbox" checked={cfg.insightsEnabled} onChange={(e) => set({ insightsEnabled: e.target.checked })} />
         Chat insights for Analytics: after each chat, the AI notes its topic, intent, outcome and sentiment (uses a few hundred tokens per chat)
       </label>
-      <div className="row"><button onClick={save}>Save settings</button>{msg && <span className="small">{msg}</span>}</div>
+      <div className="row"><button onClick={() => void save()} disabled={saving.busy}>Save settings</button>{saving.message && <span className="small">{saving.message}</span>}</div>
     </div>
   );
 }
 
 function SkillTab({ siteId }: { siteId: string }) {
-  const [content, setContent] = useState("");
-  const [version, setVersion] = useState(0);
-  const [msg, setMsg] = useState<string | null>(null);
-  useEffect(() => void api<{ content: string; version: number }>(`/sites/${siteId}/skill`).then((s) => { setContent(s.content); setVersion(s.version); }), [siteId]);
-  async function save() {
-    try {
+  const { data: saved, error } = useApi<{ content: string; version: number }>(`/sites/${siteId}/skill`);
+  const [edited, setEdited] = useState<string | null>(null);
+  const [newVersion, setNewVersion] = useState<number | null>(null);
+  const saving = useAction();
+  // Without the current text, saving would replace the whole skill with an empty one.
+  if (!saved) return error ? <p className="error">{error}</p> : <p>Loading…</p>;
+  const content = edited ?? saved.content;
+  const version = newVersion ?? saved.version;
+  const save = () =>
+    saving.run(async () => {
       const r = await api<{ version: number }>(`/sites/${siteId}/skill`, { method: "PUT", body: { content } });
-      setVersion(r.version);
-      setMsg(`Saved as version ${r.version}`);
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
-  }
+      setNewVersion(r.version);
+      return `Saved as version ${r.version}`;
+    });
   return (
     <div className="card">
       <p className="small muted">How the assistant answers and when it hands the chat to your team. {version === 0 ? "This is the starting template; save it to make it yours." : `Version ${version}.`}</p>
-      <textarea className="editor" value={content} onChange={(e) => setContent(e.target.value)} spellCheck />
-      <div className="row"><button onClick={save}>Save skill</button>{msg && <span className="small">{msg}</span>}</div>
+      <textarea className="editor" value={content} onChange={(e) => setEdited(e.target.value)} spellCheck />
+      <div className="row"><button onClick={() => void save()} disabled={saving.busy}>Save skill</button>{saving.message && <span className="small">{saving.message}</span>}</div>
     </div>
   );
 }
 
 function KnowledgeTab({ siteId }: { siteId: string }) {
-  const [sources, setSources] = useState<Source[]>([]);
+  const { data, error, reload: load } = useApi<Source[]>(`/sites/${siteId}/kb/sources`);
+  const sources = data ?? [];
+  const indexing = sources.some((s) => s.status === "pending" || s.status === "indexing");
   const [kind, setKind] = useState<"file" | "url" | "sitemap" | "text" | "qa">("file");
   const [files, setFiles] = useState<FileList | null>(null);
   const [editing, setEditing] = useState<{ id: string; kind: string; title: string; content: string } | null>(null);
   const [f, setF] = useState({ url: "", title: "", content: "", question: "", answer: "" });
-  const [msg, setMsg] = useState<string | null>(null);
+  const adding = useAction();
+  const searching = useAction();
+  const changing = useAction();
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ title: string; content: string; score: number }[]>([]);
-  const load = () => api<Source[]>(`/sites/${siteId}/kb/sources`).then(setSources);
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 4000);
-    return () => clearInterval(t);
-  }, [siteId]);
 
-  async function add(e: FormEvent) {
-    e.preventDefault();
-    setMsg(null);
-    if (kind === "file") {
-      if (!files?.length) return;
-      const form = new FormData();
-      for (const file of Array.from(files)) form.append("file", file, file.name);
-      try {
-        const r = await apiUpload<{ added: { fileName: string }[]; failed: { fileName: string; error: string }[] }>(`/sites/${siteId}/kb/files`, form);
-        setMsg(
-          [r.added.length ? `Uploaded ${r.added.length} file(s). Indexing runs in the background.` : "", ...r.failed.map((f) => `${f.fileName}: ${f.error}`)]
-            .filter(Boolean)
-            .join(" "),
-        );
-        setFiles(null);
-        (e.target as HTMLFormElement).reset();
-        load();
-      } catch (err) {
-        setMsg((err as Error).message);
-      }
-      return;
-    }
+  // Look again soon while something is being indexed, and now and then otherwise (a colleague may add something).
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (!document.hidden) load();
+    }, indexing ? 3000 : 20_000);
+    return () => clearInterval(t);
+  }, [indexing, load]);
+
+  async function upload(form: HTMLFormElement) {
+    if (!files?.length) return;
+    const data = new FormData();
+    for (const file of files) data.append("file", file, file.name);
+    const r = await apiUpload<{ added: { fileName: string }[]; failed: { fileName: string; error: string }[] }>(`/sites/${siteId}/kb/files`, data);
+    setFiles(null);
+    form.reset();
+    load();
+    return [r.added.length ? `Uploaded ${r.added.length} file(s). Indexing runs in the background.` : "", ...r.failed.map((x) => `${x.fileName}: ${x.error}`)]
+      .filter(Boolean)
+      .join(" ");
+  }
+
+  async function addSource() {
     const body =
       kind === "url" || kind === "sitemap" ? { kind, url: f.url } : kind === "text" ? { kind, title: f.title, content: f.content } : { kind, question: f.question, answer: f.answer };
-    try {
-      const r = await api<{ added: number }>(`/sites/${siteId}/kb/sources`, { method: "POST", body });
-      setMsg(`Added ${r.added} item(s). Indexing runs in the background.`);
-      setF({ url: "", title: "", content: "", question: "", answer: "" });
-      load();
-    } catch (err) {
-      setMsg((err as Error).message);
-    }
+    const r = await api<{ added: number }>(`/sites/${siteId}/kb/sources`, { method: "POST", body });
+    setF({ url: "", title: "", content: "", question: "", answer: "" });
+    load();
+    return `Added ${r.added} item(s). Indexing runs in the background.`;
   }
+
+  function add(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    void adding.run(() => (kind === "file" ? upload(form) : addSource()));
+  }
+
+  const edit = (s: Source) =>
+    changing.run(async () => {
+      const d = await api<{ id: string; kind: string; title: string; content: string | null }>(`/kb/sources/${s.id}`);
+      setEditing({ id: d.id, kind: d.kind, title: d.title, content: d.content ?? "" });
+    });
+
+  const saveEdit = () =>
+    changing.run(async () => {
+      if (!editing) return;
+      await api(`/kb/sources/${editing.id}`, { method: "PATCH", body: { title: editing.title, content: editing.content } });
+      setEditing(null);
+      load();
+      return "Saved. Re-indexing in the background.";
+    });
+
+  const refresh = (s: Source) =>
+    changing.run(async () => {
+      await api(`/kb/sources/${s.id}/reindex`, { method: "POST" });
+      load();
+    });
+
+  const remove = (s: Source) =>
+    changing.run(async () => {
+      await api(`/kb/sources/${s.id}`, { method: "DELETE" });
+      load();
+    });
+
+  const search = () => searching.run(async () => setHits(await api(`/sites/${siteId}/kb/search`, { method: "POST", body: { query } })));
 
   return (
     <>
@@ -351,15 +405,16 @@ function KnowledgeTab({ siteId }: { siteId: string }) {
             <label>Answer<textarea className="editor small-editor" required value={f.answer} onChange={(e) => setF({ ...f, answer: e.target.value })} /></label>
           </>
         )}
-        {msg && <div className="small">{msg}</div>}
-        <button>Add</button>
+        {adding.message && <div className="small">{adding.message}</div>}
+        <button disabled={adding.busy}>{adding.busy ? "Adding…" : "Add"}</button>
       </form>
       <div className="card">
         <h2>Try a search</h2>
         <div className="row">
           <input style={{ flex: 1 }} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="e.g. What are your opening hours?" />
-          <button className="secondary" onClick={async () => setHits(await api(`/sites/${siteId}/kb/search`, { method: "POST", body: { query } }))} disabled={!query.trim()}>Search</button>
+          <button className="secondary" onClick={() => void search()} disabled={!query.trim() || searching.busy}>Search</button>
         </div>
+        {searching.message && <div className="error">{searching.message}</div>}
         {hits.map((h, i) => (
           <div key={i} className="hit"><strong>{h.title}</strong><div className="small">{h.content.slice(0, 300)}…</div></div>
         ))}
@@ -367,20 +422,18 @@ function KnowledgeTab({ siteId }: { siteId: string }) {
       {editing && (
         <form
           className="card"
-          onSubmit={async (e) => {
+          onSubmit={(e) => {
             e.preventDefault();
-            await api(`/kb/sources/${editing.id}`, { method: "PATCH", body: { title: editing.title, content: editing.content } });
-            setEditing(null);
-            setMsg("Saved. Re-indexing in the background.");
-            load();
+            void saveEdit();
           }}
         >
           <h2>Edit {editing.kind === "qa" ? "question & answer" : editing.kind === "file" ? "file text" : "text"}</h2>
           <label>{editing.kind === "qa" ? "Question" : "Title"}<input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} required /></label>
           <label>{editing.kind === "qa" ? "Answer" : "Text"}<textarea className="editor" value={editing.content} onChange={(e) => setEditing({ ...editing, content: e.target.value })} required /></label>
-          <div className="row"><button>Save</button><button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button></div>
+          <div className="row"><button disabled={changing.busy}>Save</button><button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button></div>
         </form>
       )}
+      {(changing.message ?? error) && <div className="small">{changing.message ?? error}</div>}
       <table className="card table">
         <thead><tr><th>Source</th><th>Type</th><th>Status</th><th></th></tr></thead>
         <tbody>
@@ -391,22 +444,14 @@ function KnowledgeTab({ siteId }: { siteId: string }) {
               <td>{s.status === "ready" ? `Ready (${s.chunkCount})` : s.status}{s.error && <div className="small error">{s.error}</div>}</td>
               <td className="row">
                 {s.kind !== "url" && (
-                  <button
-                    className="secondary"
-                    onClick={async () => {
-                      const d = await api<{ id: string; kind: string; title: string; content: string }>(`/kb/sources/${s.id}`);
-                      setEditing({ id: d.id, kind: d.kind, title: d.title, content: d.content });
-                    }}
-                  >
-                    Edit
-                  </button>
+                  <button className="secondary" onClick={() => void edit(s)}>Edit</button>
                 )}
-                {s.kind === "url" && <button className="secondary" onClick={async () => { await api(`/kb/sources/${s.id}/reindex`, { method: "POST" }); load(); }}>Refresh</button>}
-                <button className="danger" onClick={async () => { await api(`/kb/sources/${s.id}`, { method: "DELETE" }); load(); }}>Delete</button>
+                {s.kind === "url" && <button className="secondary" onClick={() => void refresh(s)}>Refresh</button>}
+                <button className="danger" onClick={() => void remove(s)}>Delete</button>
               </td>
             </tr>
           ))}
-          {!sources.length && <tr><td colSpan={4} className="muted">Nothing yet. Start with your website's sitemap.</td></tr>}
+          {data && !sources.length && <tr><td colSpan={4} className="muted">Nothing yet. Start with your website's sitemap.</td></tr>}
         </tbody>
       </table>
     </>
@@ -436,7 +481,7 @@ function TestTab({ siteId }: { siteId: string }) {
         ].filter(Boolean).join(" · "),
       );
     } catch (err) {
-      setInfo((err as Error).message);
+      setInfo(errorText(err));
     } finally {
       setBusy(false);
     }
@@ -449,7 +494,7 @@ function TestTab({ siteId }: { siteId: string }) {
         {busy && <div className="small muted">Thinking…</div>}
       </div>
       {info && <div className="small muted">{info}</div>}
-      <form className="row" onSubmit={send}>
+      <form className="row" onSubmit={(e) => void send(e)}>
         <input style={{ flex: 1 }} value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Ask what a visitor would ask" />
         <button disabled={!draft.trim() || busy}>Send</button>
         <button type="button" className="secondary" onClick={() => { setMessages([]); setInfo(null); }}>Clear</button>
@@ -459,21 +504,21 @@ function TestTab({ siteId }: { siteId: string }) {
 }
 
 function LeadsTab({ siteId }: { siteId: string }) {
-  const [leads, setLeads] = useState<{ id: string; name: string | null; email: string | null; phone: string | null; company: string | null; notes: string | null; createdAt: string }[]>([]);
-  const [usage, setUsage] = useState<{ kind: string; provider: string; model: string; calls: number; inputTokens: number; outputTokens: number }[]>([]);
-  useEffect(() => {
-    api<typeof leads>(`/sites/${siteId}/leads`).then(setLeads);
-    api<typeof usage>(`/sites/${siteId}/usage`).then(setUsage).catch(() => {});
-  }, [siteId]);
+  const leadsLoad = useApi<Lead[]>(`/sites/${siteId}/leads`);
+  const usageLoad = useApi<Usage[]>(`/sites/${siteId}/usage`);
+  const leads = leadsLoad.data ?? [];
+  const usage = usageLoad.data ?? [];
+  const error = leadsLoad.error ?? usageLoad.error;
   return (
     <>
+      {error && <div className="error">{error}</div>}
       <table className="card table">
         <thead><tr><th>Date</th><th>Name</th><th>Email</th><th>Phone</th><th>Company</th><th>Notes</th></tr></thead>
         <tbody>
           {leads.map((l) => (
             <tr key={l.id}><td>{new Date(l.createdAt).toLocaleDateString("en-GB")}</td><td>{l.name}</td><td>{l.email}</td><td>{l.phone}</td><td>{l.company}</td><td>{l.notes}</td></tr>
           ))}
-          {!leads.length && <tr><td colSpan={6} className="muted">No leads yet.</td></tr>}
+          {leadsLoad.data && !leads.length && <tr><td colSpan={6} className="muted">No leads yet.</td></tr>}
         </tbody>
       </table>
       <h2>Usage this month</h2>
@@ -483,7 +528,7 @@ function LeadsTab({ siteId }: { siteId: string }) {
           {usage.map((u, i) => (
             <tr key={i}><td>{u.kind}</td><td>{u.provider}</td><td>{u.model}</td><td>{u.calls}</td><td>{u.inputTokens.toLocaleString("en-GB")}</td><td>{u.outputTokens.toLocaleString("en-GB")}</td></tr>
           ))}
-          {!usage.length && <tr><td colSpan={6} className="muted">No AI usage yet this month.</td></tr>}
+          {usageLoad.data && !usage.length && <tr><td colSpan={6} className="muted">No AI usage yet this month.</td></tr>}
         </tbody>
       </table>
     </>

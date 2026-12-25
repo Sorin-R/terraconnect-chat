@@ -22,6 +22,8 @@ export interface MessageDTO {
   clientId?: string | null;
   /** Local only: still sending, or failed to send. */
   pending?: "sending" | "failed";
+  /** Local only: why sending failed. */
+  problem?: string;
 }
 
 export interface ConversationDTO {

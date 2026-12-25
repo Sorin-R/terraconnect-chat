@@ -21,12 +21,18 @@ bold() { printf '\033[1m%s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31mStopped:\033[0m %s\n' "$*" >&2; exit 1; }
+read_answer() { # -> REPLY; stops when nobody is there to answer (no terminal, or Ctrl+D)
+  REPLY=""
+  { : </dev/tty; } 2>/dev/null && read -r -p "  $1: " REPLY </dev/tty ||
+    die "this question needs an answer: $1. Run ./install.sh in a terminal, or see --help for the options."
+}
 ask()  { # ask "Question" default -> REPLY
   if [[ $YES == 1 ]]; then REPLY="$2"; return; fi
-  read -r -p "  $1${2:+ [$2]}: " REPLY </dev/tty || true
+  read_answer "$1${2:+ [$2]}"
   REPLY="${REPLY:-$2}"
 }
-confirm() { [[ $YES == 1 ]] && return 1; read -r -p "  $1 [y/N]: " a </dev/tty || true; [[ $a =~ ^[Yy] ]]; }
+confirm() { [[ $YES == 1 ]] && return 1; read_answer "$1 [y/N]"; [[ $REPLY =~ ^[Yy] ]]; }
+valid_timezone() { [[ $1 =~ ^[A-Za-z0-9_+/-]+$ ]] && [[ ! -d /usr/share/zoneinfo || -f /usr/share/zoneinfo/$1 ]]; }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -143,7 +149,7 @@ if [[ $FRESH == 1 ]]; then
     [[ -z $guess || $guess == Etc/UTC || $guess == UTC ]] && guess="Europe/London"
     ask "Time zone" "$guess"; TZONE="$REPLY"
   fi
-  [[ -e /usr/share/zoneinfo/$TZONE ]] || warn "time zone \"$TZONE\" not found on this server; check the spelling in .env later."
+  valid_timezone "$TZONE" || die "\"$TZONE\" isn't a time zone. Use a name like Europe/London or America/New_York."
   SETUP_CODE=$(openssl rand -hex 6)
   umask 077
   sed -e "s|^CHAT_DOMAIN=.*|CHAT_DOMAIN=$DOMAIN|" \
@@ -160,7 +166,7 @@ fi
 
 # ---------------------------------------------------------------- 4. firewall
 bold "4/6 Firewall"
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+if command -v ufw >/dev/null && [[ $(ufw status 2>/dev/null || true) == *"Status: active"* ]]; then
   ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; ufw allow 443/udp >/dev/null
   ok "ufw: allowed 80 and 443"
 else
@@ -174,7 +180,7 @@ ok "containers started"
 
 echo -n "  Waiting for the chat server"
 for i in $(seq 1 90); do
-  if docker compose exec -T server wget -qO- http://127.0.0.1:4000/health 2>/dev/null | grep -q '"ok":true'; then healthy=1; break; fi
+  if [[ $(docker compose exec -T server wget -qO- http://127.0.0.1:4000/health 2>/dev/null || true) == *'"ok":true'* ]]; then healthy=1; break; fi
   echo -n "."; sleep 2
 done
 echo

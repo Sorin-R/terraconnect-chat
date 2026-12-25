@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { api } from "../api";
+import { useAction, useApi } from "../hooks";
 
 interface Member {
   id: string;
@@ -9,22 +10,17 @@ interface Member {
 }
 
 export function TeamPage({ workspaceId, canAdmin }: { workspaceId: string; canAdmin: boolean }) {
-  const [members, setMembers] = useState<Member[]>([]);
+  const { data: members, error, reload } = useApi<Member[]>(`/workspaces/${workspaceId}/members`);
   const [form, setForm] = useState({ name: "", email: "", password: "", role: "agent" });
-  const [error, setError] = useState<string | null>(null);
-  const load = () => api<Member[]>(`/workspaces/${workspaceId}/members`).then(setMembers, (e) => setError(e.message));
-  useEffect(() => void load(), [workspaceId]);
+  const adding = useAction();
 
-  async function add(e: FormEvent) {
+  function add(e: FormEvent) {
     e.preventDefault();
-    setError(null);
-    try {
+    void adding.run(async () => {
       await api(`/workspaces/${workspaceId}/members`, { method: "POST", body: form });
       setForm({ name: "", email: "", password: "", role: "agent" });
-      load();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+      reload();
+    });
   }
 
   return (
@@ -36,7 +32,7 @@ export function TeamPage({ workspaceId, canAdmin }: { workspaceId: string; canAd
           <tr><th>Name</th><th>Email</th><th>Role</th></tr>
         </thead>
         <tbody>
-          {members.map((m) => (
+          {members?.map((m) => (
             <tr key={m.id}><td>{m.name}</td><td>{m.email}</td><td>{m.role}</td></tr>
           ))}
         </tbody>
@@ -57,7 +53,8 @@ export function TeamPage({ workspaceId, canAdmin }: { workspaceId: string; canAd
               <option value="admin">Admin: also manages websites and team</option>
             </select>
           </label>
-          <button>Add member</button>
+          {adding.message && <div className="error">{adding.message}</div>}
+          <button disabled={adding.busy}>Add member</button>
         </form>
       )}
     </section>

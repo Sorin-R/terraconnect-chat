@@ -1,8 +1,15 @@
 # Production stack. Install guide: INSTALL.md.
+
+# Container logs would otherwise grow until the disk is full.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
 services:
   db:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_DB: tc_chat
       POSTGRES_USER: tc_chat
@@ -17,6 +24,7 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *logging
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
@@ -24,6 +32,7 @@ services:
   server:
     build: { context: ., dockerfile: apps/server/Dockerfile }
     restart: unless-stopped
+    logging: *logging
     depends_on:
       db: { condition: service_healthy }
       redis: { condition: service_started }
@@ -42,14 +51,22 @@ services:
       TZ: ${TIMEZONE:-Europe/London}
     volumes:
       - backups:/app/backups
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/health | grep -q '\"ok\":true'"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
 
   web:
     build: { context: ., dockerfile: apps/admin/Dockerfile }
     restart: unless-stopped
+    logging: *logging
     depends_on: [server]
     environment:
       CHAT_DOMAIN: ${CHAT_DOMAIN:?set CHAT_DOMAIN in .env}
       CADDY_ADDRESS: ${CHAT_DOMAIN}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32}
     ports:
       - "80:80"
       - "443:443"

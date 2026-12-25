@@ -2,7 +2,7 @@ import Constants from "expo-constants";
 import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
-import { api, newClientId } from "./api";
+import { api, errorText, newClientId, SIGN_OUT_TIMEOUT_MS } from "./api";
 
 /** The chat the agent has open right now: no banner for messages in it. */
 let openConversationId: string | null = null;
@@ -19,8 +19,20 @@ Notifications.setNotificationHandler({
 
 let registeredToken: string | null = null;
 
-/** Asks for permission and registers this phone for pushes. Returns a reason when it could not. */
-export async function registerPush(): Promise<{ ok: true } | { ok: false; reason: string }> {
+const projectId = () => (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas?.projectId ?? Constants.easConfig?.projectId;
+
+type PushResult = { ok: true } | { ok: false; reason: string };
+
+/** Asks for permission and registers this phone for pushes. Returns a reason when it could not. Never throws. */
+export async function registerPush(): Promise<PushResult> {
+  try {
+    return await register();
+  } catch (e) {
+    return { ok: false, reason: errorText(e, "Could not register for notifications.") };
+  }
+}
+
+async function register(): Promise<PushResult> {
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("messages", {
       name: "New messages",
@@ -45,30 +57,38 @@ export async function registerPush(): Promise<{ ok: true } | { ok: false; reason
   ]);
   if (!Device.isDevice) return { ok: false, reason: "Notifications only work on a real phone." };
 
-  let { status } = await Notifications.getPermissionsAsync();
-  if (status !== "granted") status = (await Notifications.requestPermissionsAsync()).status;
-  if (status !== "granted") return { ok: false, reason: "Notifications are turned off for this app in your phone settings." };
+  const allowed = (await Notifications.getPermissionsAsync()).granted || (await Notifications.requestPermissionsAsync()).granted;
+  if (!allowed) return { ok: false, reason: "Notifications are turned off for this app in your phone settings." };
 
-  const projectId = (Constants.expoConfig?.extra?.eas?.projectId as string | undefined) ?? Constants.easConfig?.projectId;
-  if (!projectId) return { ok: false, reason: "This build has no EAS project id yet." };
-  try {
-    const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
-    await api("/devices", {
-      method: "POST",
-      body: { token, platform: Platform.OS === "ios" ? "ios" : "android", appVersion: Constants.expoConfig?.version },
-    });
-    registeredToken = token;
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, reason: e instanceof Error ? e.message : "Could not register for notifications." };
-  }
+  const id = projectId();
+  if (!id) return { ok: false, reason: "This build has no EAS project id yet." };
+  const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId: id });
+  await api("/devices", {
+    method: "POST",
+    body: { token, platform: Platform.OS === "ios" ? "ios" : "android", appVersion: Constants.expoConfig?.version },
+  });
+  registeredToken = token;
+  return { ok: true };
+}
+
+/** This phone's push address, also when it was registered the last time the app ran and not yet this time. */
+async function pushToken(): Promise<string | null> {
+  if (registeredToken) return registeredToken;
+  const id = projectId();
+  if (!id || !Device.isDevice || !(await Notifications.getPermissionsAsync()).granted) return null;
+  return (await Notifications.getExpoPushTokenAsync({ projectId: id })).data;
 }
 
 /** On sign-out the phone stops getting this account's notifications. */
 export async function unregisterPush(): Promise<void> {
-  if (!registeredToken) return;
-  await api("/devices", { method: "DELETE", body: { token: registeredToken } }).catch(() => {});
+  try {
+    const token = await pushToken();
+    if (token) await api("/devices", { method: "DELETE", body: { token }, timeoutMs: SIGN_OUT_TIMEOUT_MS });
+  } catch {
+    /* offline: the next sign-in on this phone takes its registration over */
+  }
   registeredToken = null;
+  await Notifications.dismissAllNotificationsAsync().catch(() => {});
   await Notifications.setBadgeCountAsync(0).catch(() => {});
 }
 
@@ -82,7 +102,7 @@ export async function handleQuickReply(r: Notifications.NotificationResponse): P
     await api(`/conversations/${conversationId}/messages`, { method: "POST", body: { body, clientId: newClientId() } });
   } catch {
     await Notifications.scheduleNotificationAsync({
-      content: { title: "Reply not sent", body: "Open the chat to try again.", data: { conversationId } },
+      content: { title: "Reply not sent", body: `Open the chat to send it again: ${body}`, data: { conversationId } },
       trigger: null,
     }).catch(() => {});
   }

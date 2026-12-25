@@ -74,10 +74,9 @@ export default function Inbox() {
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
-              onRefresh={async () => {
+              onRefresh={() => {
                 setRefreshing(true);
-                await reload();
-                setRefreshing(false);
+                void reload().finally(() => setRefreshing(false));
               }}
             />
           }

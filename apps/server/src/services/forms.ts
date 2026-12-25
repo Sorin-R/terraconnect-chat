@@ -1,7 +1,10 @@
 import type { FastifyInstance } from "fastify";
-import type { FormCardMeta, FormCardStatus, FormField, FormSubmissionDTO, SiteFormDTO } from "@tc/shared";
-import type { Sql } from "../db/index.js";
+import { EVENTS, type FormCardMeta, type FormCardStatus, type FormField, type FormSubmissionDTO, type SiteFormDTO } from "@tc/shared";
+import { z } from "zod";
 import type { ToolDef } from "../ai/llm.js";
+import { guardedFetch, readText } from "../ai/safe-fetch.js";
+import type { Db, Sql } from "../db/index.js";
+import { errorMessage, isUniqueViolation } from "../lib/errors.js";
 import { broadcastMessage, createMessage, getConversation, NAMESPACES, rooms } from "./chat.js";
 
 /**
@@ -29,7 +32,7 @@ export interface FormRow {
   updated_at: Date;
 }
 
-interface SubmissionRow {
+export interface SubmissionRow {
   id: string;
   form_id: string | null;
   site_id: string;
@@ -200,7 +203,7 @@ export function summaryRows(fields: FormField[], data: Record<string, string>): 
 const cardBody = (formName: string, rows: { label: string; value: string }[]) =>
   `${formName}, waiting for the visitor to press Send:\n${rows.map((r) => `${r.label}: ${r.value}`).join("\n")}`;
 
-async function setCardStatus(sql: Sql, messageId: string | null, status: FormCardStatus) {
+async function setCardStatus(sql: Db, messageId: string | null, status: FormCardStatus) {
   if (!messageId) return;
   await sql`update messages set meta = jsonb_set(meta, '{status}', to_jsonb(${status}::text)) where id = ${messageId} and meta is not null`;
 }
@@ -208,8 +211,8 @@ async function setCardStatus(sql: Sql, messageId: string | null, status: FormCar
 function emitCard(app: FastifyInstance, workspaceId: string, visitorId: string, messageId: string, status: FormCardStatus) {
   const { io } = app.ctx;
   // The widget updates the card in place; agents see the follow-up system note.
-  io?.of(NAMESPACES.visitor).to(rooms.visitor(visitorId)).emit("form:status", { messageId, status });
-  io?.of(NAMESPACES.agent).to(rooms.workspace(workspaceId)).emit("form:status", { messageId, status });
+  io?.of(NAMESPACES.visitor).to(rooms.visitor(visitorId)).emit(EVENTS.formStatus, { messageId, status });
+  io?.of(NAMESPACES.agent).to(rooms.workspace(workspaceId)).emit(EVENTS.formStatus, { messageId, status });
 }
 
 export interface Draft {
@@ -225,7 +228,8 @@ export async function checkDraft(
   forms: FormRow[],
   args: Record<string, unknown>,
 ): Promise<{ draft: Draft } | { output: string }> {
-  const form = forms.find((f) => f.name.toLowerCase() === String(args.form ?? "").toLowerCase()) ?? (forms.length === 1 ? forms[0] : undefined);
+  const wanted = typeof args.form === "string" ? args.form.trim().toLowerCase() : "";
+  const form = forms.find((f) => f.name.toLowerCase() === wanted) ?? (forms.length === 1 ? forms[0] : undefined);
   if (!form) return { output: `Unknown form. Use one of: ${forms.map((f) => f.name).join(", ")}` };
   const { data, errors } = validateAnswers(form, args.answers);
   if (errors.length) return { output: `Not shown yet. Fix these first by asking the visitor: ${errors.join("; ")}.` };
@@ -243,7 +247,8 @@ export const DRAFT_SHOWN =
 export async function postDraft(app: FastifyInstance, conversationId: string, workspaceId: string, draft: Draft): Promise<string> {
   const { sql, io } = app.ctx;
   const { form, data, visitorCopy } = draft;
-  const conv = (await getConversation(sql, conversationId))!;
+  const conv = await getConversation(sql, conversationId);
+  if (!conv) throw new Error("the chat no longer exists");
   // An older card the visitor didn't send is replaced by the new one.
   const old = await sql<{ id: string; message_id: string | null }[]>`
     update form_submissions set status = 'cancelled' where conversation_id = ${conversationId} and status = 'draft' returning id, message_id`;
@@ -260,7 +265,7 @@ export async function postDraft(app: FastifyInstance, conversationId: string, wo
   const meta: FormCardMeta = { kind: "form", submissionId: sub!.id, formName: form.name, status: "draft", rows, visitorCopy };
   const { message } = await createMessage(sql, { conversationId, senderType: "system", body: cardBody(form.name, rows), meta });
   await sql`update form_submissions set message_id = ${message.id} where id = ${sub!.id}`;
-  broadcastMessage(io, workspaceId, (await getConversation(sql, conversationId))!, message);
+  broadcastMessage(io, workspaceId, (await getConversation(sql, conversationId)) ?? conv, message);
   return sub!.id;
 }
 
@@ -287,47 +292,60 @@ export async function confirmSubmission(
   visitorId: string,
   submissionId: string,
 ): Promise<{ status: FormCardStatus }> {
-  const { sql, io } = app.ctx;
+  const { sql } = app.ctx;
   const sub = await loadForVisitor(sql, site.id, visitorId, submissionId);
   if (!sub) return { status: "cancelled" };
   if (sub.status !== "draft") return { status: sub.status };
-  let moved: SubmissionRow[];
-  try {
-    moved = await sql<SubmissionRow[]>`
-      update form_submissions set status = 'queued', confirmed_at = now() where id = ${sub.id} and status = 'draft' returning *`;
-  } catch {
-    // Unique index: this chat already sent this form.
-    return { status: "cancelled" };
-  }
-  if (!moved.length) return { status: sub.status };
-  await setCardStatus(sql, sub.message_id, "sent");
-  if (sub.message_id) emitCard(app, site.workspace_id, visitorId, sub.message_id, "sent");
-
   const d = sub.data;
   const name = fullName(d);
-  await sql`insert into leads (site_id, conversation_id, visitor_id, name, email, phone, company, notes)
-    values (${site.id}, ${sub.conversation_id}, ${visitorId}, ${name || null}, ${d.email ?? null}, ${d.phone ?? null}, ${d.company ?? null},
-      ${`${sub.form_name} sent from the chat`})`;
-  await sql`update visitors set name = coalesce(name, ${name || null}), email = coalesce(email, ${d.email ?? null}) where id = ${visitorId}`;
-
-  if (sub.conversation_id) {
-    const { message } = await createMessage(sql, {
-      conversationId: sub.conversation_id,
-      senderType: "system",
-      body: `${sub.form_name} sent. The team will reply by email${d.email ? ` to ${d.email}` : ""}.`,
+  let saved: boolean;
+  try {
+    // All or nothing: once the request is in the queue, its lead and card are saved too.
+    saved = await sql.begin(async (tx) => {
+      const moved = await tx`
+        update form_submissions set status = 'queued', confirmed_at = now() where id = ${sub.id} and status = 'draft' returning id`;
+      if (!moved.length) return false;
+      await setCardStatus(tx, sub.message_id, "sent");
+      await tx`insert into leads (site_id, conversation_id, visitor_id, name, email, phone, company, notes)
+        values (${site.id}, ${sub.conversation_id}, ${visitorId}, ${name || null}, ${d.email ?? null}, ${d.phone ?? null}, ${d.company ?? null},
+          ${`${sub.form_name} sent from the chat`})`;
+      await tx`update visitors set name = coalesce(name, ${name || null}), email = coalesce(email, ${d.email ?? null}) where id = ${visitorId}`;
+      return true;
     });
-    const conv = (await getConversation(sql, sub.conversation_id))!;
-    broadcastMessage(io, site.workspace_id, conv, message);
-    void app.ctx.push.notify({
-      type: "handoff",
-      conversationId: sub.conversation_id,
-      workspaceId: site.workspace_id,
-      title: `New ${sub.form_name.toLowerCase()} from the chat · ${conv.siteName ?? "Website"}`,
-      body: [name, d.service, d.budget, d.message].filter(Boolean).join(" · "),
-    });
+  } catch (err) {
+    // Unique index: this chat already sent this form. Anything else is a real error the visitor should see.
+    if (isUniqueViolation(err)) return { status: "cancelled" };
+    throw err;
   }
+  if (!saved) return { status: (await loadForVisitor(sql, site.id, visitorId, submissionId))?.status ?? "cancelled" };
+
+  // The request is safe now. A problem from here on must not tell the visitor that it failed.
+  if (sub.message_id) emitCard(app, site.workspace_id, visitorId, sub.message_id, "sent");
+  await announceRequest(app, site.workspace_id, sub, name).catch((err) => app.log.warn({ err }, "could not announce a form request"));
   await deliver(app, sub.id).catch((err) => app.log.warn({ err }, "form delivery crashed"));
   return { status: "sent" };
+}
+
+/** Notes the sent request in the chat and alerts the team. */
+async function announceRequest(app: FastifyInstance, workspaceId: string, sub: SubmissionRow, name: string): Promise<void> {
+  const { sql, io, push } = app.ctx;
+  if (!sub.conversation_id) return;
+  const d = sub.data;
+  const { message } = await createMessage(sql, {
+    conversationId: sub.conversation_id,
+    senderType: "system",
+    body: `${sub.form_name} sent. The team will reply by email${d.email ? ` to ${d.email}` : ""}.`,
+  });
+  const conv = await getConversation(sql, sub.conversation_id);
+  if (!conv) return;
+  broadcastMessage(io, workspaceId, conv, message);
+  void push.notify({
+    type: "handoff",
+    conversationId: sub.conversation_id,
+    workspaceId,
+    title: `New ${sub.form_name.toLowerCase()} from the chat · ${conv.siteName ?? "Website"}`,
+    body: [name, d.service, d.budget, d.message].filter(Boolean).join(" · "),
+  });
 }
 
 /** The visitor pressed "Edit": the card closes and the AI asks what to change. */
@@ -335,7 +353,12 @@ export async function cancelSubmission(app: FastifyInstance, site: { id: string;
   const { sql } = app.ctx;
   const sub = await loadForVisitor(sql, site.id, visitorId, submissionId);
   if (!sub || sub.status !== "draft") return { status: sub?.status ?? "cancelled", conversationId: sub?.conversation_id ?? null };
-  await sql`update form_submissions set status = 'cancelled' where id = ${sub.id} and status = 'draft'`;
+  const closed = await sql`update form_submissions set status = 'cancelled' where id = ${sub.id} and status = 'draft' returning id`;
+  if (!closed.length) {
+    // "Send request" was pressed at the same moment and won.
+    const now = await loadForVisitor(sql, site.id, visitorId, submissionId);
+    return { status: now?.status ?? "cancelled", conversationId: sub.conversation_id };
+  }
   await setCardStatus(sql, sub.message_id, "cancelled");
   if (sub.message_id) emitCard(app, site.workspace_id, visitorId, sub.message_id, "cancelled");
   return { status: "cancelled" as const, conversationId: sub.conversation_id };
@@ -370,79 +393,124 @@ export function terraAnswers(
 
 const conversationLink = (publicUrl: string, id: string) => `${publicUrl.replace(/\/$/, "")}/app/inbox?c=${id}`;
 
-/** Reads a Terra Forms form's questions (its JSON Schema) and turns them into this form's fields. */
-export async function terraImport(url: string, key: string): Promise<{ name: string; fields: FormField[]; skipped: string[] }> {
-  const res = await fetch(url, { headers: { accept: "application/json", authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(15_000) });
-  const text = await res.text();
-  let body: any = {};
+const MAX_TERRA_REPLY = 500_000;
+
+/** Calls Terra Forms and reads its JSON reply (an empty object when it isn't JSON). */
+async function terraFetch(url: string, key: string, timeoutMs: number, allowPrivate: boolean, post?: object) {
+  const res = await guardedFetch(
+    url,
+    {
+      method: post ? "POST" : "GET",
+      redirect: "error",
+      headers: { accept: "application/json", authorization: `Bearer ${key}`, ...(post ? { "content-type": "application/json" } : {}) },
+      ...(post ? { body: JSON.stringify(post) } : {}),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+    allowPrivate,
+  );
+  const text = await readText(res, MAX_TERRA_REPLY);
+  let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    /* not JSON */
+    body = {};
   }
-  if (res.status === 401) throw new Error("Terra Forms didn't accept the key. Check that it belongs to this form.");
-  if (!res.ok) throw new Error(`Terra Forms ${res.status}${body.error ? `: ${body.error}` : ""}`);
+  return { status: res.status, ok: res.ok, text, body };
+}
+
+const terraReply = z.object({ received: z.boolean().optional(), error: z.string().optional() }).catch({});
+
+/** Reads a Terra Forms form's questions (its JSON Schema) and turns them into this form's fields. */
+export async function terraImport(url: string, key: string, allowPrivate = false): Promise<TerraForm> {
+  const { status, ok, body } = await terraFetch(url, key, 15_000, allowPrivate);
+  if (status === 401) throw new Error("Terra Forms didn't accept the key. Check that it belongs to this form.");
+  const { error } = terraReply.parse(body);
+  if (!ok) throw new Error(`Terra Forms ${status}${error ? `: ${error}` : ""}`);
   return terraFieldsFromSchema(body);
 }
 
-export function terraFieldsFromSchema(body: any): { name: string; fields: FormField[]; skipped: string[] } {
-  const answers = body?.parameters?.properties?.answers;
-  if (!answers?.properties) throw new Error("This doesn't look like a Terra Forms chat form. Publish it as Private website chat API.");
-  const required = new Set<string>(answers.required ?? []);
+export interface TerraForm {
+  name: string;
+  fields: FormField[];
+  /** Questions that a chat can't ask, such as file uploads. */
+  skipped: string[];
+}
+
+/** The part of a question's JSON Schema that decides which kind of field it becomes. */
+const terraQuestion = z.object({
+  description: z.string().optional().catch(undefined),
+  type: z.unknown().optional(),
+  const: z.unknown().optional(),
+  enum: z.array(z.coerce.string()).optional().catch(undefined),
+  format: z.string().optional().catch(undefined),
+  pattern: z.string().optional().catch(undefined),
+  maxLength: z.number().optional().catch(undefined),
+});
+
+const terraSchema = z.object({
+  name: z.string().catch(""),
+  parameters: z.object({
+    properties: z.object({
+      answers: z.object({ properties: z.record(z.string(), terraQuestion), required: z.array(z.string()).catch([]) }),
+    }),
+  }),
+});
+
+function terraFieldType(key: string, label: string, q: z.infer<typeof terraQuestion>): FormField["type"] | null {
+  if (q.enum) return "choice";
+  if (q.type !== "string" || q.const !== undefined) return null;
+  if (q.format === "email") return "email";
+  if (q.format === "uri" || q.format === "url") return key === "conversation" || /conversation|chat/i.test(label) ? "conversation" : "text";
+  if (q.pattern?.includes("\\d") && (q.maxLength ?? 45) <= 45) return "phone";
+  if ((q.maxLength ?? 0) > 500) return "longtext";
+  return q.format ? null : "text";
+}
+
+/** Choices with a short, unique value each; the label stays exactly as Terra Forms has it. */
+function terraOptions(labels: string[]): FormField["options"] {
+  const slug = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 50) || "option";
+  const used = new Set<string>();
+  return labels.map((label) => {
+    const base = slug(label);
+    let value = base;
+    for (let n = 2; used.has(value); n++) value = `${base}-${n}`;
+    used.add(value);
+    return { value, label: label.slice(0, 80) };
+  });
+}
+
+export function terraFieldsFromSchema(body: unknown): TerraForm {
+  const parsed = terraSchema.safeParse(body);
+  if (!parsed.success) throw new Error("This doesn't look like a Terra Forms chat form. Publish it as Private website chat API.");
+  const { properties, required } = parsed.data.parameters.properties.answers;
   const fields: FormField[] = [];
   const skipped: string[] = [];
-  const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "option";
-  for (const [key, p] of Object.entries<any>(answers.properties)) {
-    const label = String(p.description ?? key).slice(0, 80);
-    const base = { key, label, required: required.has(key), options: [] as FormField["options"] };
-    if (Array.isArray(p.enum)) {
-      const used = new Set<string>();
-      const options = p.enum.map((o: string) => {
-        let v = slug(String(o));
-        while (used.has(v)) v = `${v}-x`.slice(0, 60);
-        used.add(v);
-        return { value: v, label: String(o).slice(0, 80) };
-      });
-      fields.push({ ...base, type: "choice", options });
-    } else if (p.type !== "string" || p.const !== undefined) {
-      skipped.push(label);
-    } else if (p.format === "email") fields.push({ ...base, type: "email" });
-    else if (p.format === "uri" || p.format === "url") {
-      if (key === "conversation" || /conversation|chat/i.test(label)) fields.push({ ...base, type: "conversation" });
-      else fields.push({ ...base, type: "text" });
-    } else if (typeof p.pattern === "string" && p.pattern.includes("\\d") && (p.maxLength ?? 45) <= 45) fields.push({ ...base, type: "phone" });
-    else if ((p.maxLength ?? 0) > 500) fields.push({ ...base, type: "longtext" });
-    else if (p.format) skipped.push(label);
-    else fields.push({ ...base, type: "text" });
+  for (const [key, question] of Object.entries(properties)) {
+    const label = (question.description ?? key).slice(0, 80);
+    const type = terraFieldType(key, label, question);
+    if (type) fields.push({ key, label, type, required: required.includes(key), options: terraOptions(question.enum ?? []) });
+    else skipped.push(label);
   }
-  return { name: String(body.name ?? ""), fields, skipped };
+  return { name: parsed.data.name, fields, skipped };
 }
 
 /** Refused for good (bad answers, or the id was used for other content): retrying won't help. */
 export class TerraRejected extends Error {}
 
 /** POSTs one request to a Terra Forms "Private website chat API" form. The submission id makes retries safe. */
-export async function terraSend(url: string, key: string, submissionId: string, answers: Record<string, string>): Promise<void> {
-  const res = await fetch(url, {
-    method: "POST",
-    redirect: "error",
-    headers: { "content-type": "application/json", accept: "application/json", authorization: `Bearer ${key}` },
-    body: JSON.stringify({ submissionId, answers }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  const text = await res.text();
-  let body: { received?: boolean; error?: string } = {};
-  try {
-    body = JSON.parse(text);
-  } catch {
-    /* not JSON */
-  }
-  const detail = body.error ?? (/^\s*</.test(text) ? "" : text.trim().slice(0, 200));
-  if (res.status === 422 || (res.status === 409 && /submission id/i.test(detail))) throw new TerraRejected(`Terra Forms refused it (${res.status})${detail ? `: ${detail}` : ""}`);
-  if (res.status === 401 || res.status === 403) throw new Error(`Terra Forms didn't accept the key (${res.status}). Check the form address and key.`);
-  if (!res.ok || body.received !== true) throw new Error(`Terra Forms ${res.status}${detail ? `: ${detail}` : ""}`);
+export async function terraSend(url: string, key: string, submissionId: string, answers: Record<string, string>, allowPrivate = false): Promise<void> {
+  const { status, ok, text, body } = await terraFetch(url, key, 20_000, allowPrivate, { submissionId, answers });
+  const reply = terraReply.parse(body);
+  const detail = reply.error ?? (/^\s*</.test(text) ? "" : text.trim().slice(0, 200));
+  if (status === 422 || (status === 409 && /submission id/i.test(detail))) throw new TerraRejected(`Terra Forms refused it (${status})${detail ? `: ${detail}` : ""}`);
+  if (status === 401 || status === 403) throw new Error(`Terra Forms didn't accept the key (${status}). Check the form address and key.`);
+  if (!ok || reply.received !== true) throw new Error(`Terra Forms ${status}${detail ? `: ${detail}` : ""}`);
 }
-
 
 export interface EmailJsRequest {
   service_id: string;
@@ -462,7 +530,7 @@ export function templateParams(
   const name = fullName(d);
   const when = sub.confirmed_at ?? new Date();
   const subject = `[Chat] New ${sub.form_name.toLowerCase()}${name ? ` from ${name}` : ""}`;
-  const conversationUrl = sub.conversation_id ? `${opts.publicUrl.replace(/\/$/, "")}/app/inbox?c=${sub.conversation_id}` : "";
+  const conversationUrl = sub.conversation_id ? conversationLink(opts.publicUrl, sub.conversation_id) : "";
   const page = sub.page_url ? `${sub.page_url.split("#")[0]}#chat` : "Website chat";
   const footer = `\n\n---\nSent by ${opts.assistantName} from the website chat.${conversationUrl ? `\nRead the conversation: ${conversationUrl}` : ""}`;
   const longKey = form.fields.find((f) => f.type === "longtext")?.key ?? "message";
@@ -505,68 +573,86 @@ export function emailJsError(status: number, body: string): string {
   return `EmailJS ${status}${text ? `: ${text}` : status >= 500 ? ": EmailJS's server had a problem; try again in a few minutes" : ""}`;
 }
 
+/** A send that takes longer than this was cut off (the server restarted), so another attempt may start. */
+const CLAIM_MINUTES = 3;
+
 /** Sends one confirmed request. Leaves it queued (to retry) on failure; gives up after MAX_ATTEMPTS. */
 export async function deliver(app: FastifyInstance, submissionId: string): Promise<FormCardStatus> {
+  const { sql } = app.ctx;
+  // Only one sender at a time: the visitor's click, the retry timer and "Send again" may all get here together.
+  const [sub] = await sql<SubmissionRow[]>`
+    update form_submissions set claimed_at = now()
+    where id = ${submissionId} and status = 'queued' and (claimed_at is null or claimed_at < now() - make_interval(mins => ${CLAIM_MINUTES}))
+    returning *`;
+  if (!sub) {
+    const [now] = await sql<{ status: FormCardStatus }[]>`select status from form_submissions where id = ${submissionId}`;
+    return now?.status ?? "cancelled";
+  }
+  try {
+    return await sendRequest(app, sub);
+  } catch (err) {
+    const attempts = sub.attempts + 1;
+    const status: FormCardStatus = err instanceof TerraRejected || attempts >= MAX_ATTEMPTS ? "failed" : "queued";
+    await sql`update form_submissions set attempts = ${attempts}, last_error = ${errorMessage(err).slice(0, 300)}, status = ${status} where id = ${sub.id}`;
+    app.log.warn({ err, submissionId }, "form delivery failed");
+    return status;
+  } finally {
+    await sql`update form_submissions set claimed_at = null where id = ${sub.id}`;
+  }
+}
+
+/** Sends a claimed request the way its form says. Throws when that fails. */
+async function sendRequest(app: FastifyInstance, sub: SubmissionRow): Promise<FormCardStatus> {
   const { sql, box, config } = app.ctx;
-  const [sub] = await sql<SubmissionRow[]>`select * from form_submissions where id = ${submissionId}`;
-  if (!sub || sub.status !== "queued") return sub?.status ?? "cancelled";
+  const sent = async (note: string | null = null) => {
+    await sql`update form_submissions set status = 'sent', sent_at = now(), attempts = ${sub.attempts + 1}, last_error = ${note} where id = ${sub.id}`;
+    return "sent" as const;
+  };
+  const notReady = async (why: string) => {
+    await sql`update form_submissions set last_error = ${why} where id = ${sub.id}`;
+    return "queued" as const;
+  };
+  const openKey = (sealed: string) => {
+    try {
+      return box.open(sealed);
+    } catch {
+      throw new Error("The saved key can't be read. Paste it again in the form's settings.");
+    }
+  };
+
   const [form] = sub.form_id ? await sql<FormRow[]>`select * from site_forms where id = ${sub.form_id}` : [];
   if (!form || form.delivery === "none") {
     await sql`update form_submissions set status = 'sent', sent_at = now() where id = ${sub.id}`;
     return "sent";
   }
-  const [site] = await sql<{ name: string | null }[]>`select settings->>'assistantName' as name from sites where id = ${sub.site_id}`;
-  const assistantName = site?.name?.trim() || "the AI assistant";
-  const fail = async (err: Error, permanent = false) => {
-    const attempts = sub.attempts + 1;
-    const status: FormCardStatus = permanent || attempts >= MAX_ATTEMPTS ? "failed" : "queued";
-    await sql`update form_submissions set attempts = ${attempts}, last_error = ${err.message.slice(0, 300)}, status = ${status} where id = ${sub.id}`;
-    app.log.warn({ err, submissionId }, "form delivery failed");
-    return status;
-  };
   if (form.delivery === "terraforms") {
-    if (!form.endpoint_url || !form.api_key_enc) {
-      await sql`update form_submissions set last_error = 'Terra Forms address or key is not set for this form yet' where id = ${sub.id}`;
-      return "queued";
-    }
-    try {
-      await terraSend(form.endpoint_url, box.open(form.api_key_enc), sub.id, terraAnswers(sub, form, { publicUrl: config.PUBLIC_URL }));
-    } catch (err) {
-      return fail(err as Error, err instanceof TerraRejected);
-    }
-    await sql`update form_submissions set status = 'sent', sent_at = now(), attempts = ${sub.attempts + 1}, last_error = null where id = ${sub.id}`;
-    return "sent";
+    if (!form.endpoint_url || !form.api_key_enc) return notReady("Terra Forms address or key is not set for this form yet");
+    const answers = terraAnswers(sub, form, { publicUrl: config.PUBLIC_URL });
+    await terraSend(form.endpoint_url, openKey(form.api_key_enc), sub.id, answers, config.CRAWL_ALLOW_PRIVATE);
+    return sent();
   }
+
   const e = form.emailjs;
-  if (!e.serviceId || !e.templateId || !e.publicKey || !form.emailjs_private_key_enc) {
-    await sql`update form_submissions set last_error = 'EmailJS is not fully set up for this form yet' where id = ${sub.id}`;
-    return "queued";
-  }
+  if (!e.serviceId || !e.templateId || !e.publicKey || !form.emailjs_private_key_enc) return notReady("EmailJS is not fully set up for this form yet");
+  const [site] = await sql<{ name: string | null }[]>`select settings->>'assistantName' as name from sites where id = ${sub.site_id}`;
   const params = templateParams(sub, form, {
     publicUrl: config.PUBLIC_URL,
-    assistantName,
+    assistantName: site?.name?.trim() || "the AI assistant",
     timeZone: config.TIMEZONE,
   });
-  const base = { service_id: e.serviceId, user_id: e.publicKey, accessToken: box.open(form.emailjs_private_key_enc) };
+  const base = { service_id: e.serviceId, user_id: e.publicKey, accessToken: openKey(form.emailjs_private_key_enc) };
+  await emailJsSend(config.EMAILJS_API_URL, { ...base, template_id: e.templateId, template_params: params });
+  if (!sub.visitor_copy || !e.copyTemplateId || !sub.data.email) return sent();
   try {
-    await emailJsSend(config.EMAILJS_API_URL, { ...base, template_id: e.templateId, template_params: params });
+    await emailJsSend(config.EMAILJS_API_URL, {
+      ...base,
+      template_id: e.copyTemplateId,
+      template_params: { ...params, to_email: sub.data.email, to_name: params.name ?? "" },
+    });
+    return sent();
   } catch (err) {
-    return fail(err as Error);
+    return sent(`Sent to the team, but the visitor's copy failed: ${errorMessage(err).slice(0, 200)}`);
   }
-  let note: string | null = null;
-  if (sub.visitor_copy && e.copyTemplateId && sub.data.email) {
-    try {
-      await emailJsSend(config.EMAILJS_API_URL, {
-        ...base,
-        template_id: e.copyTemplateId,
-        template_params: { ...params, to_email: sub.data.email, to_name: params.name ?? "" },
-      });
-    } catch (err) {
-      note = `Sent to the team, but the visitor's copy failed: ${(err as Error).message.slice(0, 200)}`;
-    }
-  }
-  await sql`update form_submissions set status = 'sent', sent_at = now(), attempts = ${sub.attempts + 1}, last_error = ${note} where id = ${sub.id}`;
-  return "sent";
 }
 
 /** Retries queued requests (e.g. EmailJS was down, or the key was added later). Waits longer after each failure. */

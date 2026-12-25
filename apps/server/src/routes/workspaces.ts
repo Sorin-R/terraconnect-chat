@@ -1,9 +1,11 @@
 import type { FastifyInstance } from "fastify";
-import { createMemberSchema, ROLES } from "@tc/shared";
+import { createMemberSchema, ROLES, type Role } from "@tc/shared";
 import { z } from "zod";
 import { agentAuth, assertUuid, requireWorkspaceRole } from "../lib/access.js";
+import type { Db } from "../db/index.js";
 import { hashPassword } from "../lib/auth.js";
-import { badRequest, conflict, forbidden, notFound } from "../lib/errors.js";
+import { badRequest, conflict, forbidden, isUniqueViolation, notFound } from "../lib/errors.js";
+import { joinWorkspace, leaveWorkspace } from "../services/chat.js";
 
 export async function workspaceRoutes(app: FastifyInstance) {
   const { sql, tokens } = app.ctx;
@@ -26,22 +28,33 @@ export async function workspaceRoutes(app: FastifyInstance) {
     assertUuid(req.params.wid);
     await requireWorkspaceRole(sql, req.params.wid, req.userId!, "admin");
     const body = createMemberSchema.parse(req.body);
-    const existing = await sql<{ id: string }[]>`select id from users where email = ${body.email}`;
-    let userId = existing[0]?.id;
-    if (!userId) {
-      const [u] = await sql<{ id: string }[]>`
-        insert into users (email, name, password_hash) values (${body.email}, ${body.name}, ${await hashPassword(body.password)})
-        returning id`;
-      userId = u!.id;
+    const wid = req.params.wid;
+    const [existing] = await sql<{ id: string }[]>`select id from users where email = ${body.email}`;
+    const passwordHash = existing ? null : await hashPassword(body.password);
+    try {
+      const userId = await sql.begin(async (tx) => {
+        let id = existing?.id;
+        if (!id) {
+          const [u] = await tx<{ id: string }[]>`
+            insert into users (email, name, password_hash) values (${body.email}, ${body.name}, ${passwordHash}) returning id`;
+          id = u!.id;
+        }
+        const added = await tx`
+          insert into memberships (workspace_id, user_id, role) values (${wid}, ${id}, ${body.role})
+          on conflict do nothing returning user_id`;
+        if (!added.length) throw conflict("This person is already a member");
+        await tx`insert into audit_log (workspace_id, user_id, action, data)
+          values (${wid}, ${req.userId!}, 'member.added', ${tx.json({ userId: id, role: body.role })})`;
+        return id;
+      });
+      joinWorkspace(app.ctx.io, userId, wid);
+      reply.code(201);
+      return { id: userId, email: body.email, role: body.role };
+    } catch (err) {
+      // Two admins added the same new person at the same moment.
+      if (isUniqueViolation(err)) throw conflict("This person was just added. Reload the page.");
+      throw err;
     }
-    const added = await sql`
-      insert into memberships (workspace_id, user_id, role) values (${req.params.wid}, ${userId}, ${body.role})
-      on conflict do nothing returning user_id`;
-    if (!added.length) throw conflict("This person is already a member");
-    await sql`insert into audit_log (workspace_id, user_id, action, data)
-      values (${req.params.wid}, ${req.userId!}, 'member.added', ${sql.json({ userId, role: body.role })})`;
-    reply.code(201);
-    return { id: userId, email: body.email, role: body.role };
   });
 
   const roleSchema = z.object({ role: z.enum(ROLES) });
@@ -52,12 +65,15 @@ export async function workspaceRoutes(app: FastifyInstance) {
     const myRole = await requireWorkspaceRole(sql, req.params.wid, req.userId!, "admin");
     const { role } = roleSchema.parse(req.body);
     if (role === "owner" && myRole !== "owner") throw forbidden("Only an owner can make someone an owner");
-    const [target] = await sql<{ role: string }[]>`
-      select role from memberships where workspace_id = ${req.params.wid} and user_id = ${req.params.uid}`;
-    if (!target) throw notFound("Member not found");
-    if (target.role === "owner" && myRole !== "owner") throw forbidden("Only an owner can change an owner");
-    if (target.role === "owner" && role !== "owner") await assertAnotherOwner(req.params.wid, req.params.uid);
-    await sql`update memberships set role = ${role} where workspace_id = ${req.params.wid} and user_id = ${req.params.uid}`;
+    const { wid, uid } = req.params;
+    await sql.begin(async (tx) => {
+      const target = await lockMember(tx, wid, uid);
+      if (target === "owner" && myRole !== "owner") throw forbidden("Only an owner can change an owner");
+      if (target === "owner" && role !== "owner") await assertAnotherOwner(tx, wid, uid);
+      await tx`update memberships set role = ${role} where workspace_id = ${wid} and user_id = ${uid}`;
+      await tx`insert into audit_log (workspace_id, user_id, action, data)
+        values (${wid}, ${req.userId!}, 'member.role_changed', ${tx.json({ userId: uid, from: target, to: role })})`;
+    });
     return { ok: true };
   });
 
@@ -65,24 +81,35 @@ export async function workspaceRoutes(app: FastifyInstance) {
     assertUuid(req.params.wid);
     assertUuid(req.params.uid);
     const myRole = await requireWorkspaceRole(sql, req.params.wid, req.userId!, "admin");
-    const [target] = await sql<{ role: string }[]>`
-      select role from memberships where workspace_id = ${req.params.wid} and user_id = ${req.params.uid}`;
-    if (!target) throw notFound("Member not found");
-    if (target.role === "owner") {
-      if (myRole !== "owner") throw forbidden("Only an owner can remove an owner");
-      await assertAnotherOwner(req.params.wid, req.params.uid);
-    }
-    await sql`delete from memberships where workspace_id = ${req.params.wid} and user_id = ${req.params.uid}`;
-    await sql`update conversations set assignee_id = null
-      where assignee_id = ${req.params.uid} and site_id in (select id from sites where workspace_id = ${req.params.wid})`;
-    await sql`insert into audit_log (workspace_id, user_id, action, data)
-      values (${req.params.wid}, ${req.userId!}, 'member.removed', ${sql.json({ userId: req.params.uid })})`;
+    const { wid, uid } = req.params;
+    await sql.begin(async (tx) => {
+      const target = await lockMember(tx, wid, uid);
+      if (target === "owner") {
+        if (myRole !== "owner") throw forbidden("Only an owner can remove an owner");
+        await assertAnotherOwner(tx, wid, uid);
+      }
+      await tx`delete from memberships where workspace_id = ${wid} and user_id = ${uid}`;
+      await tx`update conversations set assignee_id = null
+        where assignee_id = ${uid} and site_id in (select id from sites where workspace_id = ${wid})`;
+      await tx`insert into audit_log (workspace_id, user_id, action, data)
+        values (${wid}, ${req.userId!}, 'member.removed', ${tx.json({ userId: uid })})`;
+    });
+    // Their open console or phone stops receiving this workspace's chats straight away.
+    leaveWorkspace(app.ctx.io, uid, wid);
     return { ok: true };
   });
+}
 
-  async function assertAnotherOwner(wid: string, uid: string) {
-    const [{ count }] = await sql<{ count: number }[]>`
-      select count(*)::int as count from memberships where workspace_id = ${wid} and role = 'owner' and user_id <> ${uid}`;
-    if (count === 0) throw badRequest("A workspace needs at least one owner");
-  }
+/** Locks the workspace's member list for this transaction (so two owners can't demote each other at once) and returns the member's role. */
+async function lockMember(tx: Db, wid: string, uid: string): Promise<Role> {
+  await tx`select 1 from workspaces where id = ${wid} for update`;
+  const [target] = await tx<{ role: Role }[]>`select role from memberships where workspace_id = ${wid} and user_id = ${uid}`;
+  if (!target) throw notFound("Member not found");
+  return target.role;
+}
+
+async function assertAnotherOwner(tx: Db, wid: string, uid: string) {
+  const [{ count }] = await tx<[{ count: number }]>`
+    select count(*)::int as count from memberships where workspace_id = ${wid} and role = 'owner' and user_id <> ${uid}`;
+  if (count === 0) throw badRequest("A workspace needs at least one owner");
 }

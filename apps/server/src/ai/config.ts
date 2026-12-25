@@ -61,9 +61,14 @@ export async function loadProvider(sql: Sql, box: SecretBox, providerId: string)
 
 export async function tokensUsedThisMonth(sql: Sql, siteId: string): Promise<number> {
   const [r] = await sql<{ total: number }[]>`
-    select coalesce(sum(input_tokens + output_tokens), 0)::int as total from usage_events
+    select coalesce(sum(input_tokens::bigint + output_tokens), 0)::float8 as total from usage_events
     where site_id = ${siteId} and created_at >= date_trunc('month', now())`;
   return r?.total ?? 0;
+}
+
+/** True once the site used up this month's token budget. An empty budget, or 0, means no limit. */
+export async function overBudget(sql: Sql, cfg: SiteAiConfig): Promise<boolean> {
+  return !!cfg.monthlyTokenBudget && (await tokensUsedThisMonth(sql, cfg.siteId)) >= cfg.monthlyTokenBudget;
 }
 
 export async function recordUsage(

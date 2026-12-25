@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, apiUrl, freshAccessToken } from "../api";
+import { api, apiDownload } from "../api";
+import { useAction, useApi } from "../hooks";
 
 interface Backup {
   name: string;
@@ -11,49 +11,33 @@ interface Backup {
 const mb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 
 export function BackupsPage() {
-  const [list, setList] = useState<Backup[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const { data, error, reload } = useApi<{ backups: Backup[] }>("/backups");
+  const list = data?.backups;
+  const making = useAction();
+  const changing = useAction();
+  const msg = making.message ?? changing.message ?? error;
 
-  const load = () =>
-    api<{ backups: Backup[] }>("/backups").then(
-      (d) => setList(d.backups),
-      (e) => setMsg(e.message),
-    );
-  useEffect(() => void load(), []);
-
-  async function backupNow() {
-    setBusy(true);
-    setMsg(null);
-    try {
+  const backupNow = () =>
+    making.run(async () => {
+      changing.setMessage(null);
       const b = await api<Backup>("/backups", { method: "POST" });
-      setMsg(`Backup made (${mb(b.size)}). Download it to keep a copy off the server.`);
-      await load();
-    } catch (e) {
-      setMsg((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function download(b: Backup) {
-    // Fetch with the sign-in token, then hand the file to the browser.
-    const res = await fetch(`${apiUrl}/backups/${encodeURIComponent(b.name)}`, {
-      headers: { authorization: `Bearer ${(await freshAccessToken()) ?? ""}` },
+      reload();
+      return `Backup made (${mb(b.size)}). Download it to keep a copy off the server.`;
     });
-    if (!res.ok) return setMsg(res.status === 401 ? "Your session expired. Reload the page and try again." : `Download failed (${res.status})`);
-    const url = URL.createObjectURL(await res.blob());
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = b.name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  }
 
-  async function remove(b: Backup) {
+  const download = (b: Backup) =>
+    changing.run(async () => {
+      making.setMessage(null);
+      await apiDownload(`/backups/${encodeURIComponent(b.name)}`, b.name);
+    });
+
+  function remove(b: Backup) {
     if (!confirm(`Delete ${b.name}? This can't be undone.`)) return;
-    await api(`/backups/${encodeURIComponent(b.name)}`, { method: "DELETE" }).catch((e) => setMsg(e.message));
-    load();
+    making.setMessage(null);
+    void changing.run(async () => {
+      await api(`/backups/${encodeURIComponent(b.name)}`, { method: "DELETE" });
+      reload();
+    });
   }
 
   return (
@@ -65,11 +49,11 @@ export function BackupsPage() {
       </p>
       <div className="card">
         <div className="row">
-          <button onClick={backupNow} disabled={busy}>{busy ? "Backing up…" : "Back up now"}</button>
+          <button onClick={() => void backupNow()} disabled={making.busy}>{making.busy ? "Backing up…" : "Back up now"}</button>
         </div>
         {msg && <div className="small">{msg}</div>}
         {!list ? (
-          <div className="muted">Loading…</div>
+          !error && <div className="muted">Loading…</div>
         ) : list.length === 0 ? (
           <div className="muted">No backups yet. The first nightly backup runs after 02:00, or press "Back up now".</div>
         ) : (
@@ -84,7 +68,7 @@ export function BackupsPage() {
                   <td>{b.kind === "nightly" ? "Nightly" : "Manual"}</td>
                   <td>{mb(b.size)}</td>
                   <td className="row">
-                    <button className="secondary" onClick={() => download(b)}>Download</button>
+                    <button className="secondary" onClick={() => void download(b)}>Download</button>
                     <button className="danger" onClick={() => remove(b)}>Delete</button>
                   </td>
                 </tr>
