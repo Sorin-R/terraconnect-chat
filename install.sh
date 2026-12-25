@@ -179,7 +179,7 @@ docker compose up -d --build --remove-orphans
 ok "containers started"
 
 echo -n "  Waiting for the chat server"
-for i in $(seq 1 90); do
+for _ in $(seq 1 90); do
   if [[ $(docker compose exec -T server wget -qO- http://127.0.0.1:4000/health 2>/dev/null || true) == *'"ok":true'* ]]; then healthy=1; break; fi
   echo -n "."; sleep 2
 done
@@ -188,7 +188,7 @@ echo
 ok "chat server is running"
 
 echo -n "  Waiting for HTTPS on $DOMAIN"
-for i in $(seq 1 45); do
+for _ in $(seq 1 45); do
   if curl -fsS --max-time 5 "https://$DOMAIN/health" >/dev/null 2>&1; then https_ok=1; break; fi
   echo -n "."; sleep 4
 done
